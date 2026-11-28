@@ -8,6 +8,45 @@ Upcoming version (not yet released)
 Added
 ^^^^^
 
+- Added ``Mjlab-Walk-Flat-Booster-K1``, a K1 walk on the ball tasks' robot
+  setup (gains, motor limits, default pose, 3-step history) that drives the
+  legs and arms but not the head: a stand-in head controller moves the head
+  during training so the walk balances whatever drives it on the robot.
+  Commands cover forward, backward, sideways and turning.
+- Exported ONNX metadata now lists ``action_joint_names``, the joints the
+  policy's outputs drive, in output order.
+- Added a K1 ball-skill student: ``scripts/dribbling/train_student.py``
+  distils the six ball-skill experts (receive, dribble, kick, air shot,
+  directional first touch, first-time pass) into one policy conditioned on a
+  skill one-hot, with DAgger, after MESSI. ``eval_student.py`` compares it with
+  each expert and ``export_student_onnx.py`` exports it.
+- Added ``Mjlab-WalkBall-Flat-Booster-K1``, an agile K1 walk on the ball
+  skills' interface: all 22 joints (the head watches the ball), the ball
+  camera input, and twist commands up to 2 m/s forward, 0.8 m/s sideways and
+  2.5 rad/s turning.
+- Added ``mjlab.team_soccer``, a batched 2D team-soccer simulator with a
+  GameController-style referee (kick-offs, throw-ins, goal and corner kicks,
+  penalties) and a scripted baseline team, for training a decision layer over
+  the K1 skills (``scripts/team_soccer/scripted_match.py``).
+- ``MJLAB_K1_YOLO_CAMERA=1`` gives the K1 ball skills' actor the ball as
+  NUbots builds it from Yolo (``mdp.ball_camera_yolo_observation``): late,
+  sparse, noisy detections held up to 0.3 s and moved into the current camera
+  frame. ``MJLAB_K1_YOLO_PROFILE=nusim`` (or ``nusim_robot``, with the robot's
+  latency) uses the statistics measured from NUSim's Yolo against ground
+  truth.
+- ``MJLAB_K1_BALL_DR=1`` randomises the ball's contacts with the feet and the
+  floor per episode (``mdp.randomize_ball_contacts``).
+- Evaluation switches for the K1 ball tasks: ``MJLAB_K1_SIM=nusim`` (NUSim's
+  1 ms physics, contacts and actuators), ``MJLAB_K1_BALL_PHYS``,
+  ``MJLAB_K1_DELAY_LAG``, ``MJLAB_K1_OBS_LAG`` and
+  ``MJLAB_K1_DRIBBLE_LOSE_M``.
+- ``mdp.UanJointPositionAction`` (``MJLAB_K1_UAN``) corrects joint targets
+  with a learned whole-body actuator network, after JOGA's WB-UAN, and
+  ``scripts/dribbling/dyn/`` replays recorded NUSim or hardware commands in
+  mjlab and fits such corrections.
+- ``MJLAB_K1_DRIBBLE_GATED=1`` pays the dribble's ball-velocity match only
+  while the ball is near and penalises sideways ball drift more than fore-aft
+  drift.
 - Added ball tasks for the Booster K1 after the JOGA paper:
   ``Mjlab-Dribble-Flat-Booster-K1`` tracks a commanded ball velocity and
   ``Mjlab-Kick-Flat-Booster-K1`` strikes the ball once at a commanded speed
@@ -60,6 +99,17 @@ Added
 - ``play --demo`` loads a task's bundled pretrained checkpoint, registered via
   the new ``demo_checkpoint`` argument of ``register_mjlab_task``. The
   ``Mjlab-Velocity-Flat-Nubots-Nugus`` task ships with one.
+
+Fixed
+^^^^^
+
+- K1 ball-skill training clips the policy's raw actions to +-30. The actor
+  observes its own last actions, and unclipped outputs could run away from a
+  fresh reset (to 1e4 within ten steps), sending ``action_rate_l2`` to -1e4
+  per episode and the value loss to 1e12.
+- ONNX export wrote kp 1 / kd 0 for joints driven by actuators that run their
+  PD law in software (ideal PD, DC motor), since MuJoCo sees those as plain
+  motors. The gains now come from the actuator config.
 
 Version 1.6.0 (August 8, 2026)
 ------------------------------

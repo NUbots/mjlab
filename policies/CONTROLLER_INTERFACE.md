@@ -106,7 +106,17 @@ All five use the same 22 joints in the same order. The walk ONNX calls the head 
 ### Output (all policies)
 
 22 numbers. `target_angle = default_angle + action_scale × action`, sent to a PD position
-controller with that policy's gains. Not clipped. **Default angles, action scales and gains
+controller with that policy's gains.
+
+**Clamp every raw output to ±30 before using it (ball skills).** The policies observe their
+own previous outputs, and in a small share of simulated episodes an unclamped output fed
+back into the next input and grew to over 10,000 within ten steps (found 2026-11-27).
+Normal outputs stay within ±27, so the clamp changes nothing else; training clips the
+same way from 2026-11-27. Head pitch normally sits near +18 (a target of about 7.3 rad,
+far past its 0.855 rad stop: the policies push the head down onto its stop to watch the
+ball), so **also clamp every joint target to its joint range** on the robot.
+
+**Default angles, action scales and gains
 differ between the walk policy and the ball skills:**
 
 | Joint group | Ball skills: default / scale / kp / kd | Walk: default / scale / kp / kd |
@@ -183,6 +193,61 @@ When the walk policy hands over to a ball skill (or back), in the same control s
 
 `demo_walk_receive.py` does steps 1 and 2. For step 3 it simply lets the receive policy's
 history start fresh; it worked in testing.
+
+## 4b. The one-policy student (2026-11-27)
+
+`scripts/dribbling/train_student.py` distils the six ball skills above into **one network**
+(after MESSI, 2026). It replaces the six ball-skill ONNX files, not the walk.
+
+- **Input:** 240 numbers: the 234-number ball-skill input of section 4, unchanged, then a
+  6-number one-hot naming the skill, in this order: receive, dribble, kick, air shot,
+  directional first touch, first-time pass. The ONNX metadata lists them as `skill_names`.
+- **Command:** the chosen skill's command, as in section 2 (it is the same 2 numbers in
+  the input; the one-hot says what they mean).
+- **Output:** 22 raw actions, exactly as the experts: clamp to ±30 (`action_clip` in the
+  metadata), then `default + scale × action`, ball-skill gains.
+- **Switching skills:** change the one-hot and the command in the same step and keep
+  the history running. The history stays one network's across the switch.
+- **It does not choose the skill.** The controller (person or behaviour layer) decides
+  when to receive, dribble or shoot, as it would pick which expert to run.
+
+Export a checkpoint with `scripts/dribbling/export_student_onnx.py <student_N.pt>`
+(checks the ONNX against PyTorch). Score one against the experts with
+`eval_student.py` and on the receive → slalom → shot course with
+`demo_student_chain.py`.
+
+**Student v1** (`k1_student_v1/student_2999.onnx`, 3,000 DAgger iterations), measured in
+simulation against the experts it was distilled from (512 envs × 1,500 steps per skill,
+play settings):
+
+| Skill | Reward per step, % of expert | Falls / episodes, expert → student |
+|---|---|---|
+| Receive | 98% | 6/1030 → 5/1029 |
+| Dribble | 99% | 0 → 0 |
+| Kick | 99% | 4/2560 → 4/2560 |
+| Air shot | 97% | 0/2560 → 4/2560 |
+| Directional first touch | 99% | 2/1026 → 4/1028 |
+| First-time pass | 98% | 9/1033 → 18/1042 |
+
+On the receive → 4-cone slalom → shot course (40 attempts) it scored 37 goals with no falls;
+the three experts switched by hand scored 38. The course result varies by a few goals
+between runs of the same policy. Kick aim at 4–5 m/s: median 1.6° (expert 1.2°), 94% within
+5° (expert 99%). The weakest skill is the first-time pass: falls doubled, although they are
+still under 2%.
+
+**Student v2, use this one** (`k1_student_v2/student_4999.onnx`): v1 trained 2,000 more
+iterations, with the first 100 steps of each episode (resets and hand-overs) weighted 3× and
+the learning rate decayed to 1e-4. Every skill is at 99–100% of its expert's reward per
+step, and falls are within noise of the experts' (first-time pass 9 vs 4 of about 1,030;
+`student_4499` has 5 vs 8 there and is the alternative). On the course, 100 attempts each:
+
+| Policy | Goals | Falls |
+|---|---|---|
+| Experts, switched by hand | 99 | 0 |
+| Student v1 (`student_2999`) | 87 | 2 |
+| Student v2 (`student_4999`) | 96 | 0 |
+
+All its misses were wide. Test logs: `k1_student_v2/tests.log`.
 
 ## 5. Measured behaviour
 

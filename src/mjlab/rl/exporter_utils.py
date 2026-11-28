@@ -1,8 +1,11 @@
 """Shared utilities for ONNX policy export across RL tasks."""
 
+import re
+
 import onnx
 import torch
 
+from mjlab.actuator.pd_actuator import IdealPdActuatorCfg
 from mjlab.entity import Entity
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.envs.mdp.actions import JointPositionAction
@@ -58,8 +61,21 @@ def get_base_metadata(
     for jname in robot.joint_names  # global joint order
     if jname in joint_name_to_ctrl_id  # skip non-actuated joints
   ]
-  joint_stiffness = env.sim.mj_model.actuator_gainprm[ctrl_ids_natural, 0]
+  joint_stiffness = env.sim.mj_model.actuator_gainprm[ctrl_ids_natural, 0].copy()
   joint_damping = -env.sim.mj_model.actuator_biasprm[ctrl_ids_natural, 2]
+  joint_damping = joint_damping.copy()
+  # Actuators that run their PD law in software (ideal PD, DC motor) are plain
+  # motors in MuJoCo, whose gainprm / biasprm hold 1 and 0, not the gains.
+  # Take those joints' gains from the actuator config instead.
+  actuated = [j for j in robot.joint_names if j in joint_name_to_ctrl_id]
+  articulation = robot.cfg.articulation
+  for act_cfg in articulation.actuators if articulation is not None else ():
+    if not isinstance(act_cfg, IdealPdActuatorCfg):
+      continue
+    for i, jname in enumerate(actuated):
+      if any(re.fullmatch(expr, jname) for expr in act_cfg.target_names_expr):
+        joint_stiffness[i] = act_cfg.stiffness
+        joint_damping[i] = act_cfg.damping
   observation_term_scale: list = []
   observation_term_flatten_history_dim: list = []
   observation_term_history_length: list = []
@@ -99,6 +115,9 @@ def get_base_metadata(
     "observation_terms_flatten_history_dim": observation_term_flatten_history_dim,
     "observation_terms_history_length": observation_term_history_length,
     "observation_terms_clip": observation_term_clip,
+    # The joints the policy's outputs drive, in output order (a walk that
+    # leaves the head alone has fewer than ``joint_names``).
+    "action_joint_names": list(joint_action.target_names),
     "action_scale": joint_action._scale[0].cpu().tolist()
     if isinstance(joint_action._scale, torch.Tensor)
     else joint_action._scale,

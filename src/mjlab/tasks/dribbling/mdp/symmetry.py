@@ -61,10 +61,13 @@ class _Mirror:
   def __init__(self, env: ManagerBasedRlEnv):
     device = env.device
     robot = env.scene["robot"]
-    self.joint_perm, self.joint_sign = _joint_mirror(list(robot.joint_names), device)
     action_term = env.action_manager.get_term("joint_pos")
     assert isinstance(action_term, BaseAction)
     action_names = list(action_term.target_names)
+    # Joint observations cover the joints the policy drives, in the robot's
+    # order: all 22 for the ball skills, all but the head for the walk.
+    observed = [n for n in robot.joint_names if n in set(action_names)]
+    self.joint_perm, self.joint_sign = _joint_mirror(observed, device)
     self.action_perm, self.action_sign = _joint_mirror(action_names, device)
     assert len(action_names) == env.action_manager.total_action_dim
 
@@ -86,7 +89,7 @@ class _Mirror:
       return per_foot.reshape(x.shape)
 
     # Frame size and mirror map of each observation term, by name.
-    n = len(robot.joint_names)
+    n = len(observed)
     self.terms: dict[str, tuple[int, Callable[[torch.Tensor], torch.Tensor]]] = {
       "base_lin_vel": (3, scale(vector)),
       "base_ang_vel": (3, scale(axial)),
@@ -95,6 +98,8 @@ class _Mirror:
       "joint_vel": (n, joints),
       "actions": (len(action_names), self.mirror_actions),
       "command": (2, scale(torch.tensor([1.0, -1.0], device=device))),
+      # Walk: (vx, vy, wz) in the body frame.
+      "twist_command": (3, scale(torch.tensor([1.0, -1.0, -1.0], device=device))),
       "ball": (4, scale(torch.tensor([1.0, -1.0, 1.0, 1.0], device=device))),
       "ball_pos": (3, scale(vector)),
       "ball_vel": (3, scale(vector)),

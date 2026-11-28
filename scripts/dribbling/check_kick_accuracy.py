@@ -1,8 +1,11 @@
 """Break a kick checkpoint's direction error down by commanded angle and foot.
 
 Run with: uv run python scripts/dribbling/check_kick_accuracy.py [checkpoint.pt]
+
+With ``STUDENT=<student_N.pt>`` in the environment it scores the student's kick.
 """
 
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -12,7 +15,9 @@ import torch
 import mjlab.tasks  # noqa: F401
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
+from mjlab.tasks.dribbling import mdp
 from mjlab.tasks.dribbling.mdp import KickCommand
+from mjlab.tasks.dribbling.student import load_student_policy
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 
 TASK = "Mjlab-Kick-Flat-Booster-K1"
@@ -46,6 +51,11 @@ def main() -> None:
   runner = runner_cls(env, asdict(agent_cfg), device=device)
   runner.load(str(ckpt), load_cfg={"actor": True}, strict=True, map_location=device)
   policy = runner.get_inference_policy(device=device)
+  if os.environ.get("STUDENT"):
+    # Score the one-policy student's kick instead (the checkpoint argument is
+    # still loaded, so the run is set up as before).
+    policy = load_student_policy(os.environ["STUDENT"], "kick", device)
+    print(f"Student: {os.environ['STUDENT']} (kick)")
 
   robot, ball = base.scene["robot"], base.scene["ball"]
   kick = base.command_manager.get_term("ball_velocity")
@@ -66,6 +76,10 @@ def main() -> None:
   yaw_at_kick = torch.zeros(n, device=device)
   time_at_kick = torch.zeros(n, device=device)
   alive = torch.ones(n, dtype=torch.bool, device=device)
+  visible_params = env_cfg.metrics["ball_visible"].params
+  visible_params["camera_cfg"].resolve(base.scene)
+  seen = torch.zeros(2, device=device)  # Before the strike, after it.
+  steps = torch.zeros(2, device=device)
   with torch.no_grad():
     for step in range(290):
       obs, _, dones, _ = env.step(policy(obs))
@@ -80,6 +94,10 @@ def main() -> None:
       time_at_kick = torch.where(
         first, torch.full_like(peak, step * 0.02), time_at_kick
       )
+      visible = mdp.ball_visible_fraction(base, **visible_params)
+      for i, phase in enumerate((alive & ~kick.struck, alive & kick.struck)):
+        seen[i] += visible[phase].sum()
+        steps[i] += phase.sum()
       better = alive & kick.struck & (speed > peak)
       peak = torch.where(better, speed, peak)
       peak_vel = torch.where(better[:, None], vel, peak_vel)
@@ -96,6 +114,26 @@ def main() -> None:
     f"p90 {a.quantile(0.9):.1f}  within 5deg {(a < 5).float().mean():.0%}  "
     f"within 10deg {(a < 10).float().mean():.0%}"
   )
+  print(
+    f"ball in camera view: {seen[0] / steps[0]:.0%} of the time before the "
+    f"strike, {seen[1] / steps[1]:.0%} after it"
+  )
+  print(
+    f"inside-of-foot score mean {kick.inside_score[ok].mean():.2f}, "
+    f"full inside-foot kicks {(kick.inside_score[ok] > 0.99).float().mean():.0%}, "
+    f"toe/outside {(kick.inside_score[ok] < 0.3).float().mean():.0%}, "
+    f"shin or knee touched {kick.leg_strike[ok].float().mean():.0%}"
+  )
+  wide = torch.rad2deg(_wrap(cmd_angle - yaw0)).abs()
+  for lo, hi in ((0, 45), (45, 90), (90, 135)):
+    m = ok & (wide >= lo) & (wide < hi)
+    if m.sum() > 5:
+      print(
+        f"  kick angle {lo:3d}..{hi:3d}: n={int(m.sum()):4d} |err| mean "
+        f"{err[m].abs().mean():5.1f} median {err[m].abs().median():5.1f} "
+        f"inside {kick.inside_score[m].mean():.2f} "
+        f"strike at {time_at_kick[m].mean():.2f} s"
+      )
   print(f"signed error mean {err[ok].mean():+.1f}")
   print(f"speed ratio mean {(peak[ok] / cmd[ok].norm(dim=-1)).mean():.2f}")
   print(f"time of strike mean {time_at_kick[ok].mean():.2f} s")

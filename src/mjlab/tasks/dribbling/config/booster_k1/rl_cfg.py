@@ -70,5 +70,10 @@ def booster_k1_dribble_ppo_runner_cfg(
     logger="tensorboard",
     save_interval=500,
     num_steps_per_env=24,
+    # The actor sees its own last actions, so an unclipped output can feed back
+    # and run away (37 -> 28,000 within ten steps from a fresh reset), which
+    # sent action_rate_l2 to -1e4 per episode and the value loss to 1e12.
+    # Healthy raw actions stay under ~27; Head_pitch sits near 18.
+    clip_actions=30.0,
     max_iterations=max_iterations,
   )
