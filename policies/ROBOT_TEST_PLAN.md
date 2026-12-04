@@ -19,24 +19,26 @@ NUSim with the full NUbots stack and real Yolo on rendered images (results below
   - `skill::Walk` runs the walk and the six ball skills.
   - `purpose::KeyboardSkills` drives them from the keyboard.
   - The ball comes straight from vision, so no localisation is needed.
+- **Install with `-co`:** `./b install -t -co -u booster <ROBOT_IP>`. Without it, `./b install` only copies config
+  files the robot doesn't have yet, so the robot keeps its old `DataLogging.yaml` and records without the motor
+  commands. That is probably why the 2026-11-27 recordings had no `LogMessage` although the repo's file turns it on.
+  `-co` overwrites every config file on the robot with the branch's, so note any edits made on the robot first.
 
-### 1.2 Turn logging on (the role has none)
+### 1.2 Logging
 
-`roles/keyboardskills.role` does not run `support::logging::DataLogging`, so nothing is recorded as it stands.
+On `brooker/dribble-yolo` (2026-12-04 on) this is done: `roles/keyboardskills.role` runs
+`support::logging::DataLogging`, and `module/support/logging/DataLogging/data/config/DataLogging.yaml` logs:
 
-1. Add the module to the role, for example right after `support::SignalCatcher`:
-
-   ```
-   support::logging::DataLogging
-   ```
-
-2. Add these lines under `messages:` in `module/support/logging/DataLogging/data/config/DataLogging.yaml`:
+1. The motor commands (new):
 
    ```yaml
    message.booster.BoosterLowCmd: true # joint targets, kp, kd sent to the motors (the most important one)
    message.booster.BoosterModeState: true # Booster mode changes
    message.booster.BoosterFallDownState: true # falls as Booster sees them
    ```
+
+2. Nothing to enable by hand, as long as the install used `-co` (1.1). On an older checkout, add the module to the
+   role right after `support::SignalCatcher` and the three lines under `messages:`.
 
 3. These are already on in that file and are needed. Leave them on:
 
@@ -56,9 +58,9 @@ NUSim with the full NUbots stack and real Yolo on rendered images (results below
 
 ### 1.3 Models
 
-Copy each file below into `module/skill/Walk/data/ball_skills/` under the NUbots name, and update the comments under
-`models:` in `module/skill/Walk/data/config/BallSkills.yaml`. Keep the old files to switch back: they are also in
-`policies/` here. The walk stays as it is.
+These are installed on `brooker/dribble-yolo` (2026-12-04, NUbots commit 61aa7cde929), in
+`module/skill/Walk/data/ball_skills/` under the NUbots names. The walk stays as it is. The friend-facing version of
+this plan, with the same sessions, is `K1_DATA_COLLECTION.md` at the root of that NUbots branch.
 
 | NUbots file | mjlab file | Against what NUbots runs now |
 | --- | --- | --- |
@@ -102,8 +104,8 @@ and works on all of them. The others haven't been tested on bigger balls yet, so
 | arrows | Head, while walking |
 | `q` | Quit |
 
-In `module/purpose/KeyboardSkills/data/config/KeyboardSkills.yaml`, set `start.kick: [2.5, 0.0]` for the first kicks.
-The default is a 4 m/s kick.
+`start.kick` in `module/purpose/KeyboardSkills/data/config/KeyboardSkills.yaml` is 2.5 m/s on the branch, for the
+first kicks; set it to `[4.0, 0.0]` and `[5.5, 0.0]` on the robot for the faster sets.
 
 ## 2. Sessions
 
@@ -121,7 +123,7 @@ They are in order of risk, lowest first.
 
 | # | What | Time | Gives |
 | --- | --- | --- | --- |
-| A | Robot hanging, feet clear of the ground (see A below) | 5–10 min | Real gains, command delay and torque per joint: the motor model in both sims |
+| A | Robot hanging, feet clear of the ground: the `motorsysid` role (see A below) | 20–25 min | Real gains, command delay, rotor inertia, friction and torque per joint: the motor model in both sims |
 | B | Robot standing still, ball at measured spots | 10 min | Real Yolo accuracy, range and delay: a perception model for the robot |
 | C | Walk, then standing ground kicks and air shots | 10–15 min | Whether the kicks work; real launch speed and direction; real strike torques |
 | D | Rolled passes: receive, first-time pass, first touch | 10 min | Real detection of a moving ball; the three pass skills |
@@ -129,12 +131,31 @@ They are in order of risk, lowest first.
 
 **A matters most.** Commands with joint motion and no ground contact pin down the motors more cleanly than anything
 else. The 2026-11-27 recording suggests the legs respond like about 0.55× the gains sent, but that can't be settled
-without `BoosterLowCmd`.
+without the commands.
 
-**A. Hanging.**
-1. Walk mode (`1`): step through forward, sideways and turning with `w` `s` `a` `d` `z` `x`, about 1 minute in all.
-2. Each ball skill for about 30 s with no ball (`2` `3` `4` `5` `6` `7`). The kick skills may swing their legs: keep
-   clear.
+**A. Hanging: motor system identification.** Run the `motorsysid` role, not the policies. It sends joint targets
+straight to the motors, one joint at a time (steps, steps at half the gains, a 0.2–8 Hz chirp, a slow ramp), then all
+leg joints together, and records the commands next to the response in its own folder as well as the `.nbs`. A policy
+only makes the motions it was trained for, mostly at the gait frequency and with every joint moving together, which
+can't separate the gains, the delay, the rotor inertia and the friction. The step-by-step instructions, keys and safety
+notes are in NUbots' `module/purpose/MotorSysId/README.md`. In short:
+1. Hang the robot from one rope tied to the handle on its back, feet at least 20 cm off the floor with the legs
+   hanging straight, 1 m clear all round. It will tilt forward about 20 degrees, swing and spin as the legs move:
+   that's expected (the fit takes the torso's motion from the IMU), so don't steady it by hand.
+2. `./b configure --set_roles motorsysid`, build, install, then `./motorsysid` on the robot and press space.
+3. About 19 minutes (the legs are done after 10). It pauses by itself if a motor reaches 70 C or a joint gets stuck.
+4. `./b retrieve <ROBOT_IP> recordings` and send `recordings/motorsysid/` (the run folder and the `.nbs`).
+
+mjlab's `scripts/dribbling/sysid/fit_motor_sysid.py` checks the run and fits each joint.
+
+What each session feeds:
+
+- A: the motor model (gains actually reached, delay, rotor inertia, friction) for mjlab and NUSim. It can't come from
+  the policies: their motion is all at the gait frequency, every joint at once, with unknown ground forces.
+- B: the perception model (PAM): Yolo's error against balls at known spots, still and turning.
+- C–E: the policies on the ground, with `BoosterLowCmd` logged. They check the fitted motor model under load and
+  are the data for a whole-body dynamics model (WB-UAN), which has to see the policies' own states and the ground
+  contact. They also give Yolo on a moving ball and the real cadence, launch speeds and torques.
 
 **B. Ball at measured spots.**
 1. Walk mode at zero (`1`, `space`), head straight.
@@ -144,10 +165,26 @@ without `BoosterLowCmd`.
 4. Write down each position and the time, or say it on the video.
 
 **C. Kicks.**
-1. A minute of walking at about 0.3 and 0.5 m/s.
+1. The walk on its own, scripted (about 80 s): the same commands every time, so they can be replayed in NUSim and mjlab
+   and compared like for like. Paste this over `script: []` in `config/KeyboardSkills.yaml` on the robot, start the
+   role with the robot ready as usual, and step back: 20 s after startup it stands still for 5 s, walks forward and
+   back at 0.3 m/s (1.8 m), left and right at 0.2 m/s (1 m), turns on the spot both ways at 0.6 rad/s, then forward at
+   0.5 m/s (2 m) and back at 0.3 m/s. It needs about 2.5 m clear in front and 1.5 m to each side. The keys still
+   work while it runs (`space` stops, `q` quits). Run it two or three times, then put back `script: []`.
+
+   ```yaml
+   script:
+     [
+       [20.0, "1"], [20.2, "space"], [25.0, "w"], [25.1, "w"], [25.2, "w"], [31.0, "space"], [34.0, "s"],
+       [34.1, "s"], [34.2, "s"], [40.0, "space"], [43.0, "a"], [43.1, "a"], [48.0, "space"], [48.2, "d"],
+       [48.3, "d"], [53.3, "space"], [56.0, "z"], [56.1, "z"], [56.2, "z"], [62.0, "space"], [62.2, "x"],
+       [62.3, "x"], [62.4, "x"], [68.3, "space"], [71.0, "w"], [71.1, "w"], [71.2, "w"], [71.3, "w"],
+       [71.4, "w"], [75.0, "space"], [75.2, "s"], [75.3, "s"], [75.4, "s"], [82.0, "space"]
+     ]
+   ```
 2. Ground kick (`4`): put the ball 0.3–0.8 m in front of the robot, within about 20° of straight ahead (as trained).
    - 5 kicks at 2.5 m/s straight ahead.
-   - 5 at 4 m/s (`w` steps the command up).
+   - 5 at 4 m/s (`start.kick: [4.0, 0.0]` on the robot, restart the role).
    - 5 at 5.5 m/s, only if the earlier kicks were clean.
 3. Return to walk (`1`) after each kick.
 4. Air shot (`5`): the same at 2.5 and 4 m/s.
