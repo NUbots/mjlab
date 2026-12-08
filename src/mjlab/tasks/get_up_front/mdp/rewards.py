@@ -1,0 +1,110 @@
+"""Get-up-from-front reward terms.
+
+The "stand well" terms are scaled by :func:`standing_gate`, a soft 0..1 measure of
+being upright at standing height, so they do not fight the get-up motion itself.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import torch
+
+from mjlab.entity import Entity
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+
+if TYPE_CHECKING:
+  from mjlab.envs import ManagerBasedRlEnv
+
+__all__ = [
+  "root_height",
+  "height_progress",
+  "uprightness",
+  "standing_gate",
+  "standing_posture",
+  "standing_still",
+]
+
+_DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
+
+
+def _ramp(x: torch.Tensor, lo: float, hi: float) -> torch.Tensor:
+  return ((x - lo) / (hi - lo)).clamp(0.0, 1.0)
+
+
+def _height(env: ManagerBasedRlEnv, asset: Entity) -> torch.Tensor:
+  """Root height above the env origin (flat terrain only)."""
+  return asset.data.root_link_pos_w[:, 2] - env.scene.env_origins[:, 2]
+
+
+def _up(asset: Entity) -> torch.Tensor:
+  """Cosine between body z and world z: 1 upright, 0 lying, -1 upside down."""
+  return -asset.data.projected_gravity_b[:, 2]
+
+
+def root_height(
+  env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
+) -> torch.Tensor:
+  """Observation: root height above the env origin. Shape [B, 1]."""
+  return _height(env, env.scene[asset_cfg.name]).unsqueeze(-1)
+
+
+def height_progress(
+  env: ManagerBasedRlEnv,
+  lying_height: float,
+  standing_height: float,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """0 at lying height, rising linearly to 1 at standing height."""
+  return _ramp(_height(env, env.scene[asset_cfg.name]), lying_height, standing_height)
+
+
+def uprightness(
+  env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
+) -> torch.Tensor:
+  """0 upside down, 0.5 lying, 1 upright."""
+  return 0.5 * (1.0 + _up(env.scene[asset_cfg.name]))
+
+
+def standing_gate(
+  env: ManagerBasedRlEnv,
+  height_range: tuple[float, float],
+  up_range: tuple[float, float] = (0.8, 0.95),
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Soft 0..1 gate: product of height and uprightness ramps."""
+  asset: Entity = env.scene[asset_cfg.name]
+  return _ramp(_height(env, asset), *height_range) * _ramp(_up(asset), *up_range)
+
+
+def standing_posture(
+  env: ManagerBasedRlEnv,
+  std: float,
+  height_range: tuple[float, float],
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Gated exp-kernel reward for matching the default (standing) joint pose."""
+  asset: Entity = env.scene[asset_cfg.name]
+  err = torch.mean(
+    torch.square(
+      asset.data.joint_pos[:, asset_cfg.joint_ids]
+      - asset.data.default_joint_pos[:, asset_cfg.joint_ids]
+    ),
+    dim=1,
+  )
+  return standing_gate(env, height_range, asset_cfg=asset_cfg) * torch.exp(
+    -err / std**2
+  )
+
+
+def standing_still(
+  env: ManagerBasedRlEnv,
+  height_range: tuple[float, float],
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Gated squared root linear and angular velocity, to penalize once standing."""
+  asset: Entity = env.scene[asset_cfg.name]
+  speed = torch.sum(torch.square(asset.data.root_link_lin_vel_b), dim=1) + torch.sum(
+    torch.square(asset.data.root_link_ang_vel_b), dim=1
+  )
+  return standing_gate(env, height_range, asset_cfg=asset_cfg) * speed
