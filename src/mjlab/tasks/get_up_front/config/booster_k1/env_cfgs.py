@@ -19,7 +19,8 @@ _HEAD_ACTUATORS = ("AAHead_yaw", "Head_pitch")
 K1_STANDING_HEIGHT = 0.518
 # Root height once the robot has settled face down.
 K1_LYING_HEIGHT = 0.08
-# Root height at reset: clear of the ground; the robot drops and settles.
+# Root height at the start of each fall that builds the settled-state bank:
+# clear of the ground even with the random tilt and joint pose.
 K1_SPAWN_HEIGHT_RANGE = (0.28, 0.32)
 
 
@@ -45,6 +46,18 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       reduce="none",
       num_slots=1,
     ),
+    ContactSensorCfg(
+      name="feet_ground_contact",
+      primary=ContactMatch(
+        mode="subtree",
+        pattern=r"^(left_foot_link|right_foot_link)$",
+        entity="robot",
+      ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found",),
+      reduce="netforce",
+      num_slots=1,
+    ),
   )
 
   # Policy drives legs + arms only.
@@ -59,7 +72,15 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   for group in ("actor", "critic"):
     for term_name in ("joint_pos", "joint_vel"):
       cfg.observations[group].terms[term_name].params["asset_cfg"] = _policy_cfg()
-  cfg.events["reset_robot_joints"].params["asset_cfg"] = _policy_cfg()
+  cfg.events["reset_settled"].params["asset_cfg"] = _policy_cfg()
+  cfg.events["foot_friction"].params["asset_cfg"].geom_names = tuple(
+    f"{side}_foot_collision" for side in ("left", "right")
+  )
+  cfg.events["base_com"].params["asset_cfg"].body_names = ("Trunk",)
+  cfg.rewards["feet_slip"].params["asset_cfg"].site_names = (
+    "left_foot",
+    "right_foot",
+  )
   cfg.rewards["standing_posture"].params["asset_cfg"] = _policy_cfg()
   cfg.rewards["dof_pos_limits"].params["asset_cfg"] = _policy_cfg()
 
@@ -67,5 +88,8 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
   if play:
     cfg.observations["actor"].enable_corruption = False
+    # Play runs few envs; a small bank keeps startup quick.
+    cfg.events["reset_settled"].params["bank_size"] = 8
+    cfg.events.pop("push_robot", None)
 
   return cfg

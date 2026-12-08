@@ -12,6 +12,7 @@ import torch
 
 from mjlab.entity import Entity
 from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.sensor import ContactSensor
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -23,6 +24,7 @@ __all__ = [
   "standing_gate",
   "standing_posture",
   "standing_still",
+  "feet_slip",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -108,3 +110,25 @@ def standing_still(
     torch.square(asset.data.root_link_ang_vel_b), dim=1
   )
   return standing_gate(env, height_range, asset_cfg=asset_cfg) * speed
+
+
+def feet_slip(
+  env: ManagerBasedRlEnv,
+  sensor_name: str,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Sum of squared foot xy speed while the foot touches the ground.
+
+  A foot dragged across the ground while lightly loaded slides freely in sim but
+  catches on turf, so getting up must not rely on it. ``asset_cfg.site_ids``
+  selects one site per foot, in the order of the contact sensor's primaries.
+  """
+  asset: Entity = env.scene[asset_cfg.name]
+  contact_sensor: ContactSensor = env.scene[sensor_name]
+  assert contact_sensor.data.found is not None
+  in_contact = (contact_sensor.data.found > 0).float()  # [B, N]
+  speed = torch.norm(asset.data.site_lin_vel_w[:, asset_cfg.site_ids, :2], dim=-1)
+  env.extras["log"]["Metrics/foot_slip_speed_mean"] = torch.sum(
+    speed * in_contact
+  ) / torch.clamp(torch.sum(in_contact), min=1)
+  return torch.sum(torch.square(speed) * in_contact, dim=1)

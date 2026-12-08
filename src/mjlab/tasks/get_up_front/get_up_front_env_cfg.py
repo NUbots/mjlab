@@ -32,7 +32,8 @@ def make_get_up_front_env_cfg(
   Args:
       lying_height: Root height when the robot rests face down.
       standing_height: Root height in the default (standing) keyframe.
-      spawn_height_range: Root height at reset, clear of the ground.
+      spawn_height_range: Root height at the start of each simulated fall that
+          builds the settled-state bank, clear of the ground.
   """
 
   ##
@@ -100,26 +101,78 @@ def make_get_up_front_env_cfg(
   ##
 
   events = {
-    "reset_base": EventTermCfg(
-      func=get_up_mdp.reset_root_face_down,
-      mode="reset",
-      params={"height_range": spawn_height_range},
-    ),
-    "reset_robot_joints": EventTermCfg(
-      func=mdp.reset_joints_by_offset,
+    # Start lying still on the ground, from a bank of simulated falls.
+    "reset_settled": EventTermCfg(
+      func=get_up_mdp.ResetFromSettledStates,
       mode="reset",
       params={
-        "position_range": (-0.3, 0.3),
-        "velocity_range": (-0.1, 0.1),
+        "bank_size": 4096,
+        "settle_time_s": 2.0,
+        "height_range": spawn_height_range,
+        "tilt_range": (-0.3, 0.3),
+        "joint_position_range": (-0.5, 0.5),
         "asset_cfg": SceneEntityCfg("robot"),
       },
     ),
-    "encoder_bias": EventTermCfg(
-      mode="startup",
-      func=mdp.dr.encoder_bias,
+    # Shove the robot now and then, while getting up and once standing.
+    "push_robot": EventTermCfg(
+      func=mdp.push_by_setting_velocity,
+      mode="interval",
+      interval_range_s=(2.0, 5.0),
       params={
-        "asset_cfg": SceneEntityCfg("robot"),
-        "bias_range": (-0.015, 0.015),
+        "velocity_range": {
+          "x": (-0.5, 0.5),
+          "y": (-0.5, 0.5),
+          "roll": (-0.3, 0.3),
+          "pitch": (-0.3, 0.3),
+          "yaw": (-0.3, 0.3),
+        },
+      },
+    ),
+    ##
+    # Domain randomization (per env, fixed for the run).
+    ##
+    # Contacts between the ground and non-foot geoms take the larger friction
+    # of the two, so the ground's value sets body-ground friction.
+    "ground_friction": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.geom_friction,
+      params={
+        "asset_cfg": SceneEntityCfg("terrain", geom_names=(".*",)),
+        "operation": "abs",
+        "ranges": (0.3, 1.2),
+      },
+    ),
+    # Feet have contact priority, so their own friction sets foot-ground
+    # friction. Independent per foot.
+    "foot_friction": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.geom_friction,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", geom_names=()),  # Set per robot.
+        "operation": "abs",
+        "ranges": (0.4, 1.5),
+        "shared_random": False,
+      },
+    ),
+    # Mass and inertia of every link, scaled together by exp(2 * alpha):
+    # about +/-20%, with small COM shifts.
+    "link_inertia": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.pseudo_inertia,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=(".*",)),
+        "alpha_range": (-0.1, 0.1),
+        "t_range": (-0.01, 0.01),
+      },
+    ),
+    "base_com": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.body_com_offset,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=()),  # Set per robot.
+        "operation": "add",
+        "ranges": {0: (-0.04, 0.04), 1: (-0.03, 0.03), 2: (-0.04, 0.04)},
       },
     ),
     "pd_gains": EventTermCfg(
@@ -128,8 +181,53 @@ def make_get_up_front_env_cfg(
       params={
         "asset_cfg": SceneEntityCfg("robot", actuator_names=".*"),
         "operation": "scale",
-        "kp_range": (0.8, 1.2),
-        "kd_range": (0.8, 1.2),
+        "kp_range": (0.75, 1.25),
+        "kd_range": (0.75, 1.25),
+      },
+    ),
+    # Weaker motors (worn, hot or low battery) more than stronger ones.
+    "motor_strength": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.effort_limits,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", actuator_names=".*"),
+        "operation": "scale",
+        "effort_limit_range": (0.7, 1.05),
+      },
+    ),
+    "joint_friction": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.joint_friction,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
+        "operation": "abs",
+        "ranges": (0.0, 0.3),
+      },
+    ),
+    "joint_damping": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.joint_damping,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
+        "operation": "abs",
+        "ranges": (0.0, 0.5),
+      },
+    ),
+    "joint_armature": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.joint_armature,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
+        "operation": "scale",
+        "ranges": (0.8, 1.2),
+      },
+    ),
+    "encoder_bias": EventTermCfg(
+      mode="startup",
+      func=mdp.dr.encoder_bias,
+      params={
+        "asset_cfg": SceneEntityCfg("robot"),
+        "bias_range": (-0.03, 0.03),
       },
     ),
   }
@@ -159,6 +257,15 @@ def make_get_up_front_env_cfg(
       func=get_up_mdp.standing_still,
       weight=-0.1,
       params={"height_range": gate_height},
+    ),
+    # Feet must not skate across the ground (see feet_slip).
+    "feet_slip": RewardTermCfg(
+      func=get_up_mdp.feet_slip,
+      weight=-0.5,
+      params={
+        "sensor_name": "feet_ground_contact",
+        "asset_cfg": SceneEntityCfg("robot", site_names=()),  # Set per robot.
+      },
     ),
     # Regularization.
     "self_collisions": RewardTermCfg(

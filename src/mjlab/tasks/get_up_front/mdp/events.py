@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
 
 from mjlab.entity import Entity
 from mjlab.envs.mdp.events import resolve_env_ids
+from mjlab.managers.manager_base import ManagerTermBase
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from mjlab.utils.lab_api.math import quat_from_euler_xyz, sample_uniform
+from mjlab.utils.lab_api.math import (
+  quat_apply,
+  quat_apply_inverse,
+  quat_from_euler_xyz,
+  quat_mul,
+  sample_uniform,
+)
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
+  from mjlab.managers.event_manager import EventTermCfg
 
-__all__ = ["reset_root_face_down"]
+__all__ = ["reset_root_face_down", "ResetFromSettledStates"]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
@@ -51,3 +60,176 @@ def reset_root_face_down(
   asset.write_root_link_velocity_to_sim(
     torch.zeros(n, 6, device=device), env_ids=env_ids
   )
+
+
+class ResetFromSettledStates(ManagerTermBase):
+  """Reset to a robot already lying at rest, from a bank of settled states.
+
+  Dropping the robot from clear of the ground at every reset gives the policy
+  the fall as a free head start: it learns to use the drop's momentum and can
+  roll over mid-air. Instead, on its first call (the env's initial full reset)
+  this term simulates every env falling face down while holding a random joint
+  pose for ``settle_time_s``, and keeps the states that end at rest face down.
+  Each reset then samples a state from that bank, with a fresh random heading
+  and position, so episodes start from the robot lying still on the ground.
+
+  Settled states are recorded relative to the env origin. Rotating one about
+  the world z-axis gives an equally valid state on flat ground, so the bank only
+  needs to cover body and joint configurations.
+
+  Params:
+      bank_size: Minimum number of simulated falls. Rounds of ``num_envs``
+          falls are run until at least this many are done.
+      settle_time_s: Simulated time of each fall.
+      height_range: Root height at the start of a fall, clear of the ground.
+      tilt_range: Random roll and pitch about face down at the start of a fall.
+      joint_position_range: Offset from the default pose, for the joints in
+          ``asset_cfg``, that each fall holds as its PD target.
+      face_down_min: Minimum cosine between the body x-axis and world down for
+          a settled state to be kept.
+      xy_range: Random root xy offset from the env origin at reset.
+      asset_cfg: The robot, with the joints to randomize.
+  """
+
+  def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv):
+    super().__init__(env)
+    self._bank: dict[str, torch.Tensor] | None = None
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None,
+    bank_size: int,
+    settle_time_s: float,
+    height_range: tuple[float, float],
+    tilt_range: tuple[float, float],
+    joint_position_range: tuple[float, float],
+    face_down_min: float = 0.7,
+    xy_range: tuple[float, float] = (-0.5, 0.5),
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  ) -> None:
+    env_ids = resolve_env_ids(env, env_ids)
+    if self._bank is None:
+      # Building steps every env, so it must happen on a full reset.
+      if len(env_ids) != env.num_envs:
+        raise RuntimeError(
+          "ResetFromSettledStates builds its state bank on the first reset, "
+          "which must cover all envs."
+        )
+      self._bank = self._build_bank(
+        env,
+        bank_size,
+        settle_time_s,
+        height_range,
+        tilt_range,
+        joint_position_range,
+        face_down_min,
+        asset_cfg,
+      )
+    self._apply(env, env_ids, xy_range, asset_cfg)
+
+  def _build_bank(
+    self,
+    env: ManagerBasedRlEnv,
+    bank_size: int,
+    settle_time_s: float,
+    height_range: tuple[float, float],
+    tilt_range: tuple[float, float],
+    joint_position_range: tuple[float, float],
+    face_down_min: float,
+    asset_cfg: SceneEntityCfg,
+  ) -> dict[str, torch.Tensor]:
+    asset: Entity = env.scene[asset_cfg.name]
+    device = env.device
+    num_steps = round(settle_time_s / env.physics_dt)
+    num_rounds = math.ceil(bank_size / env.num_envs)
+    down = torch.tensor([0.0, 0.0, -1.0], device=device).expand(env.num_envs, 3)
+    assert asset.data.default_joint_pos is not None
+    assert asset.data.soft_joint_pos_limits is not None
+
+    states: list[dict[str, torch.Tensor]] = []
+    for _ in range(num_rounds):
+      env.sim.reset()
+      env.scene.reset()
+      reset_root_face_down(
+        env, None, height_range, tilt_range, xy_range=(0.0, 0.0), asset_cfg=asset_cfg
+      )
+      # Hold a random pose through the fall.
+      joint_pos = asset.data.default_joint_pos.clone()
+      ids = asset_cfg.joint_ids
+      joint_pos[:, ids] += sample_uniform(
+        *joint_position_range, joint_pos[:, ids].shape, device
+      )
+      limits = asset.data.soft_joint_pos_limits
+      joint_pos = joint_pos.clamp(limits[..., 0], limits[..., 1])
+      asset.write_joint_state_to_sim(joint_pos, torch.zeros_like(joint_pos))
+      asset.set_joint_position_target(joint_pos)
+
+      for _ in range(num_steps):
+        env.scene.write_data_to_sim()
+        env.sim.step()
+        env.scene.update(dt=env.physics_dt)
+      env.sim.forward()
+
+      quat = asset.data.root_link_quat_w
+      # Body x-axis against world down: gravity along body +x when face down.
+      keep = quat_apply_inverse(quat, down)[:, 0] >= face_down_min
+      states.append(
+        {
+          "pos": (asset.data.root_link_pos_w - env.scene.env_origins)[keep],
+          "quat": quat[keep],
+          "vel": asset.data.root_link_vel_w[keep],
+          "joint_pos": asset.data.joint_pos[keep],
+          "joint_vel": asset.data.joint_vel[keep],
+        }
+      )
+
+    # Leave no trace of the falls in actuator targets or delay buffers.
+    env.sim.reset()
+    env.scene.reset()
+
+    bank = {k: torch.cat([s[k] for s in states]) for k in states[0]}
+    num_kept = len(bank["pos"])
+    num_falls = num_rounds * env.num_envs
+    if num_kept == 0:
+      raise RuntimeError(
+        f"No settled state ended face down (face_down_min={face_down_min})."
+      )
+    speed = bank["vel"].norm(dim=-1).max().item()
+    print(
+      f"[INFO] Settled-state bank: kept {num_kept}/{num_falls} face-down falls "
+      f"after {settle_time_s:.1f} s; mean root height "
+      f"{bank['pos'][:, 2].mean().item():.3f} m, max root speed {speed:.3f}."
+    )
+    return bank
+
+  def _apply(
+    self,
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    xy_range: tuple[float, float],
+    asset_cfg: SceneEntityCfg,
+  ) -> None:
+    assert self._bank is not None
+    asset: Entity = env.scene[asset_cfg.name]
+    n = len(env_ids)
+    device = env.device
+    idx = torch.randint(len(self._bank["pos"]), (n,), device=device)
+
+    # Turn the settled state about world z and move it to a random spot.
+    zeros = torch.zeros(n, device=device)
+    yaw = quat_from_euler_xyz(
+      zeros, zeros, sample_uniform(-math.pi, math.pi, n, device)
+    )
+    pos = quat_apply(yaw, self._bank["pos"][idx])
+    pos[:, :2] += sample_uniform(*xy_range, (n, 2), device)
+    pos += env.scene.env_origins[env_ids]
+    quat = quat_mul(yaw, self._bank["quat"][idx])
+    vel = self._bank["vel"][idx]
+    vel = torch.cat([quat_apply(yaw, vel[:, :3]), quat_apply(yaw, vel[:, 3:])], dim=-1)
+
+    asset.write_root_link_pose_to_sim(torch.cat([pos, quat], dim=-1), env_ids=env_ids)
+    asset.write_root_link_velocity_to_sim(vel, env_ids=env_ids)
+    asset.write_joint_state_to_sim(
+      self._bank["joint_pos"][idx], self._bank["joint_vel"][idx], env_ids=env_ids
+    )

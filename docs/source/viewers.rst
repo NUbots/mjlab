@@ -253,11 +253,15 @@ visualization callback. The renderer is hard-capped at 32 environments
 to keep memory and rendering time manageable.
 
 The ``play`` script uses ``OffscreenRenderer`` when the ``--video`` flag
-is set:
+is set. In this mode no interactive viewer is opened: the rollout runs
+headless for ``--video-length`` steps, the MP4 is written at real-time
+speed (``1 / step_dt`` fps) however slowly it renders, and the script
+exits:
 
 .. code-block:: bash
 
-    uv run play Mjlab-Velocity-Flat-Unitree-G1 --video --video-length 300 \
+    uv run play Mjlab-Velocity-Flat-Unitree-G1 --video True --video-length 500 \
+        --video-width 1280 --video-height 720 --video-folder videos \
         --wandb-run-path your-entity/your-project/run_id
 
 

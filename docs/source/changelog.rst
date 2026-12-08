@@ -12,7 +12,13 @@ Added
   down (random heading, +/-0.3 rad tilt) and is rewarded for root height and
   uprightness, then, once near standing height, for holding the default pose
   and keeping still. As in the K1 velocity task, the policy commands and
-  observes only the 20 leg and arm joints.
+  observes only the 20 leg and arm joints. Episodes start from the robot
+  lying still: on the first reset the env simulates thousands of 2 s face-down
+  falls holding random joint poses, and each reset samples one of these settled
+  states at a random heading. Training randomizes ground and foot friction,
+  link mass and inertia, trunk COM, PD gains, motor strength, joint friction,
+  damping and armature, and encoder bias, pushes the robot every 2-5 s, and
+  penalizes feet sliding on the ground.
 - Added a policy evaluation pipeline for the Booster K1 (``mjlab.evaluation``
   and ``scripts/eval``), ported and cut down from the Nugus walk comparison.
   ``collect_comparison.sh`` collects, for one or more checkpoints, only what
@@ -57,6 +63,14 @@ Added
 - ``play --demo`` loads a task's bundled pretrained checkpoint, registered via
   the new ``demo_checkpoint`` argument of ``register_mjlab_task``. The
   ``Mjlab-Velocity-Flat-Nubots-Nugus`` task ships with one.
+
+Changed
+^^^^^^^
+
+- ``play --video True`` now renders offscreen and exits after
+  ``--video-length`` steps instead of also opening an interactive viewer, so
+  videos can be made on machines too slow to view the rollout live. Added
+  ``--video-folder`` to choose where they are written.
 
 Version 1.6.0 (August 8, 2026)
 ------------------------------

@@ -52,7 +52,12 @@ class PlayConfig:
   num_envs: int | None = None
   device: str | None = None
   video: bool = False
+  """Render a video offscreen and exit instead of opening an interactive viewer.
+  The video plays back at real-time speed regardless of how fast it renders."""
   video_length: int = 200
+  """Number of policy steps to record."""
+  video_folder: str | None = None
+  """Directory for recorded videos. Defaults to `<checkpoint dir>/videos/play`."""
   video_height: int | None = None
   video_width: int | None = None
   camera: int | str | None = None
@@ -191,10 +196,13 @@ def run_play(task_id: str, cfg: PlayConfig):
     assert log_dir is not None  # log_dir is set in TRAINED_MODE block
     env = VideoRecorder(
       env,
-      video_folder=log_dir / "videos" / "play",
+      video_folder=(
+        Path(cfg.video_folder)
+        if cfg.video_folder is not None
+        else log_dir / "videos" / "play"
+      ),
       step_trigger=lambda step: step == 0,
       video_length=cfg.video_length,
-      disable_logger=True,
     )
 
   env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
@@ -223,6 +231,15 @@ def run_play(task_id: str, cfg: PlayConfig):
       str(resume_path), load_cfg={"actor": True}, strict=True, map_location=device
     )
     policy = runner.get_inference_policy(device=device)
+
+  if TRAINED_MODE and cfg.video:
+    # Headless rollout: render offscreen, write the video, and exit.
+    obs = env.get_observations()
+    with torch.inference_mode():
+      for _ in range(cfg.video_length):
+        obs, _, _, _ = env.step(policy(obs))
+    env.close()
+    return
 
   # Build checkpoint manager for hot-swapping checkpoints in the viewer.
   ckpt_manager: CheckpointManager | None = None
