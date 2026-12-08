@@ -15,6 +15,16 @@ from mjlab.tasks.velocity.config.booster_k1.env_cfgs import K1_POLICY_JOINT_REGE
 
 _HEAD_ACTUATORS = ("AAHead_yaw", "Head_pitch")
 
+# Collision geoms allowed to touch the ground while getting up; every other
+# collision geom is penalized on ground contact.
+_GROUND_OK_GEOMS = (
+  r".*_foot_collision",
+  r".*_shin_collision",
+  r".*_knee_collision",
+  r".*_hand_collision",
+  r".*_hand_end_collision",
+)
+
 # Root (Trunk) height in the HOME keyframe.
 K1_STANDING_HEIGHT = 0.518
 # Root height once the robot has settled face down.
@@ -56,6 +66,19 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       secondary=ContactMatch(mode="body", pattern="terrain"),
       fields=("found",),
       reduce="netforce",
+      num_slots=1,
+    ),
+    ContactSensorCfg(
+      name="illegal_ground_contact",
+      primary=ContactMatch(
+        mode="geom",
+        pattern=r".*_collision",
+        entity="robot",
+        exclude=_GROUND_OK_GEOMS,
+      ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found",),
+      reduce="none",
       num_slots=1,
     ),
   )

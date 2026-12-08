@@ -9,9 +9,11 @@ Added
 ^^^^^
 
 - Added the ``Mjlab-Get-Up-Front-Booster-K1`` task. The K1 starts lying face
-  down (random heading, +/-0.3 rad tilt) and is rewarded for root height and
-  uprightness, then, once near standing height, for holding the default pose
-  and keeping still. As in the K1 velocity task, the policy commands and
+  down (random heading, +/-0.3 rad tilt) and is rewarded for root height
+  (squared progress, so half-height poses such as kneeling pay little) and
+  uprightness, then, once near standing
+  height, for holding the default pose and keeping still. Ground contact on
+  anything but the feet, shins, knees and hands is penalized. As in the K1 velocity task, the policy commands and
   observes only the 20 leg and arm joints. Episodes start from the robot
   lying still: on the first reset the env simulates thousands of 2 s face-down
   falls holding random joint poses, and each reset samples one of these settled

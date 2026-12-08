@@ -241,10 +241,16 @@ def make_get_up_front_env_cfg(
 
   rewards = {
     # Get up.
+    # Squared, so most of it is paid near full height and a half-height pose
+    # (kneeling, a foot still under the hips) is a poor place to stop.
     "height": RewardTermCfg(
       func=get_up_mdp.height_progress,
       weight=1.0,
-      params={"lying_height": lying_height, "standing_height": standing_height},
+      params={
+        "lying_height": lying_height,
+        "standing_height": standing_height,
+        "exponent": 2.0,
+      },
     ),
     "upright": RewardTermCfg(func=get_up_mdp.uprightness, weight=1.0),
     # Stand well once up.
@@ -266,6 +272,14 @@ def make_get_up_front_env_cfg(
         "sensor_name": "feet_ground_contact",
         "asset_cfg": SceneEntityCfg("robot", site_names=()),  # Set per robot.
       },
+    ),
+    # Only feet, shins, knees and hands may touch the ground. Penalized per geom,
+    # including while lying, so the policy leaves the ground quickly and does not
+    # settle in poses propped on the body.
+    "illegal_ground_contact": RewardTermCfg(
+      func=get_up_mdp.illegal_ground_contact,
+      weight=-0.1,
+      params={"sensor_name": "illegal_ground_contact"},
     ),
     # Regularization.
     "self_collisions": RewardTermCfg(

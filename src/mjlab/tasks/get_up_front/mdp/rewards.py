@@ -25,6 +25,7 @@ __all__ = [
   "standing_posture",
   "standing_still",
   "feet_slip",
+  "illegal_ground_contact",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -55,10 +56,18 @@ def height_progress(
   env: ManagerBasedRlEnv,
   lying_height: float,
   standing_height: float,
+  exponent: float = 1.0,
   asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
 ) -> torch.Tensor:
-  """0 at lying height, rising linearly to 1 at standing height."""
-  return _ramp(_height(env, env.scene[asset_cfg.name]), lying_height, standing_height)
+  """0 at lying height, rising to 1 at standing height as ``ramp ** exponent``.
+
+  An exponent above 1 pays most for the last stretch, so a half-height pose
+  such as kneeling earns little of it.
+  """
+  progress = _ramp(
+    _height(env, env.scene[asset_cfg.name]), lying_height, standing_height
+  )
+  return progress**exponent
 
 
 def uprightness(
@@ -132,3 +141,16 @@ def feet_slip(
     speed * in_contact
   ) / torch.clamp(torch.sum(in_contact), min=1)
   return torch.sum(torch.square(speed) * in_contact, dim=1)
+
+
+def illegal_ground_contact(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
+  """Number of disallowed geoms touching the ground.
+
+  The contact sensor's primaries are the geoms that should stay off the ground
+  (trunk, head, thighs, ...), one column each, with the terrain as secondary.
+  """
+  sensor: ContactSensor = env.scene[sensor_name]
+  assert sensor.data.found is not None
+  count = (sensor.data.found > 0).float().sum(dim=-1)
+  env.extras["log"]["Metrics/illegal_ground_contacts_mean"] = count.mean()
+  return count
