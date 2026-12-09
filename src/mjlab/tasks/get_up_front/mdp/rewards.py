@@ -26,6 +26,7 @@ __all__ = [
   "standing_still",
   "feet_slip",
   "illegal_ground_contact",
+  "ground_contact_while_upright",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -154,3 +155,22 @@ def illegal_ground_contact(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Te
   count = (sensor.data.found > 0).float().sum(dim=-1)
   env.extras["log"]["Metrics/illegal_ground_contacts_mean"] = count.mean()
   return count
+
+
+def ground_contact_while_upright(
+  env: ManagerBasedRlEnv,
+  sensor_name: str,
+  up_range: tuple[float, float] = (0.7, 0.9),
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Number of sensed geoms touching the ground, once the trunk is upright.
+
+  Scaled by a 0..1 ramp on uprightness, so knees may push off the ground while
+  the trunk is still pitched forward getting up, but kneeling upright costs.
+  """
+  sensor: ContactSensor = env.scene[sensor_name]
+  assert sensor.data.found is not None
+  count = (sensor.data.found > 0).float().sum(dim=-1)
+  gate = _ramp(_up(env.scene[asset_cfg.name]), *up_range)
+  env.extras["log"]["Metrics/upright_knee_contacts_mean"] = (count * gate).mean()
+  return count * gate

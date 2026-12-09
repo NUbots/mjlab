@@ -1,12 +1,18 @@
-"""Tests for reward_curriculum and termination_curriculum."""
+"""Tests for reward_curriculum, termination_curriculum and event_curriculum."""
 
 from unittest.mock import Mock
 
 import pytest
 import torch
 
-from mjlab.envs.mdp.curriculums import reward_curriculum, termination_curriculum
+from mjlab.envs.mdp.curriculums import (
+  EventCurriculumStage,
+  event_curriculum,
+  reward_curriculum,
+  termination_curriculum,
+)
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
+from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 
@@ -273,3 +279,32 @@ def test_termination_log_keys():
   assert "threshold" in result
   assert result["threshold"].item() == pytest.approx(500.0)
   assert "weight" not in result  # No weight for termination.
+
+
+# Event
+
+
+def test_event_params_follow_stages():
+  ec = EventTermCfg(
+    func=lambda env, env_ids: None,
+    mode="interval",
+    interval_range_s=(1.0, 2.0),
+    params={"velocity_range": {}, "scale": 1.0},
+  )
+  env = Mock()
+  env.event_manager.get_term_cfg.return_value = ec
+  stages: list[EventCurriculumStage] = [
+    {"step": 0, "params": {"velocity_range": {}}},
+    {"step": 100, "params": {"velocity_range": {"x": (-0.5, 0.5)}}},
+  ]
+  params = {"event_name": "push", "stages": stages}
+  term = event_curriculum(CurriculumTermCfg(func=event_curriculum, params=params), env)
+
+  env.common_step_counter = 50
+  term(env, torch.tensor([0]), "push", stages)
+  assert ec.params["velocity_range"] == {}
+
+  env.common_step_counter = 100
+  term(env, torch.tensor([0]), "push", stages)
+  assert ec.params["velocity_range"] == {"x": (-0.5, 0.5)}
+  assert ec.params["scale"] == 1.0

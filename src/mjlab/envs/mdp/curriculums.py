@@ -31,6 +31,14 @@ class TerminationCurriculumStage(_TerminationCurriculumStageOptional):
   step: int
 
 
+class _EventCurriculumStageOptional(TypedDict, total=False):
+  params: dict[str, Any]
+
+
+class EventCurriculumStage(_EventCurriculumStageOptional):
+  step: int
+
+
 # Shared engine.  Stage dicts are passed directly from the public TypedDict
 # schemas.  Any key that isn't "step" or "params" is treated as a top-level
 # field on the target term config (e.g. "weight" on RewardTermCfg).
@@ -184,4 +192,46 @@ class termination_curriculum:
     stages: list[TerminationCurriculumStage],
   ) -> dict[str, torch.Tensor]:
     del env_ids, termination_name, stages
+    return _apply_stages(self._term_cfg, env.common_step_counter, self._stages)
+
+
+class event_curriculum:
+  """Update an event term's params based on training steps.
+
+  Each stage specifies a ``step`` threshold and a ``params`` dict.  When
+  ``env.common_step_counter`` reaches a stage's ``step``, the params are
+  applied.  Later stages take precedence.  Event functions read their params
+  on every call, so this widens or narrows randomization ranges as training
+  goes on.  A ``"startup"`` event has already run by then, so give the event
+  ``mode="reset"`` (re-sampled every episode) or ``mode="interval"``.
+
+  Example::
+
+    CurriculumTermCfg(
+      func=mdp.event_curriculum,
+      params={
+        "event_name": "push_robot",
+        "stages": [
+          {"step": 0, "params": {"velocity_range": {"x": (0.0, 0.0)}}},
+          {"step": 24000, "params": {"velocity_range": {"x": (-0.5, 0.5)}}},
+        ],
+      },
+    )
+  """
+
+  def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv):
+    event_name: str = cfg.params["event_name"]
+    stages: list[EventCurriculumStage] = cfg.params["stages"]
+    self._term_cfg = env.event_manager.get_term_cfg(event_name)
+    self._stages = stages
+    _validate_stages(self._term_cfg, event_name, self._stages)
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    event_name: str,
+    stages: list[EventCurriculumStage],
+  ) -> dict[str, torch.Tensor]:
+    del env_ids, event_name, stages
     return _apply_stages(self._term_cfg, env.common_step_counter, self._stages)

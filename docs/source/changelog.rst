@@ -9,18 +9,23 @@ Added
 ^^^^^
 
 - Added the ``Mjlab-Get-Up-Front-Booster-K1`` task. The K1 starts lying face
-  down (random heading, +/-0.3 rad tilt) and is rewarded for root height
-  (squared progress, so half-height poses such as kneeling pay little) and
-  uprightness, then, once near standing
+  down and is rewarded for root height (squared progress, so half-height poses
+  such as kneeling pay little) and uprightness, then, once near standing
   height, for holding the default pose and keeping still. Ground contact on
-  anything but the feet, shins, knees and hands is penalized. As in the K1 velocity task, the policy commands and
-  observes only the 20 leg and arm joints. Episodes start from the robot
-  lying still: on the first reset the env simulates thousands of 2 s face-down
-  falls holding random joint poses, and each reset samples one of these settled
-  states at a random heading. Training randomizes ground and foot friction,
-  link mass and inertia, trunk COM, PD gains, motor strength, joint friction,
-  damping and armature, and encoder bias, pushes the robot every 2-5 s, and
-  penalizes feet sliding on the ground.
+  anything but the feet, shins, knees and hands is penalized, as is kneeling
+  once the trunk is upright, and feet sliding on the ground. As in the K1
+  velocity task, the policy commands and observes only the 20 leg and arm
+  joints. Episodes start from the robot lying still: on the first reset the
+  env simulates thousands of 2 s face-down falls holding random joint poses,
+  and each reset samples one of these settled states at a random heading. A
+  fifth of training episodes start standing instead. Training randomizes
+  ground and foot friction, link mass and inertia, trunk COM, PD gains, motor
+  strength, joint friction, damping and armature, and encoder bias, and pushes
+  the robot every 2-5 s; pushes, friction, PD gains and motor strength start
+  near nominal and widen in stages at iterations 1500 and 3000.
+- Added ``event_curriculum``, which updates an event term's params at training
+  step thresholds, like ``reward_curriculum`` does for rewards. Use it to widen
+  domain randomization or pushes as training goes on.
 - Added a policy evaluation pipeline for the Booster K1 (``mjlab.evaluation``
   and ``scripts/eval``), ported and cut down from the Nugus walk comparison.
   ``collect_comparison.sh`` collects, for one or more checkpoints, only what

@@ -62,6 +62,41 @@ def reset_root_face_down(
   )
 
 
+def _reset_standing(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor,
+  xy_range: tuple[float, float],
+  joint_range: tuple[float, float],
+  asset_cfg: SceneEntityCfg,
+) -> None:
+  """Place the robot in its default standing pose, with random heading."""
+  asset: Entity = env.scene[asset_cfg.name]
+  n = len(env_ids)
+  device = env.device
+
+  root = asset.data.default_root_state[env_ids].clone()
+  zeros = torch.zeros(n, device=device)
+  yaw = quat_from_euler_xyz(zeros, zeros, sample_uniform(-math.pi, math.pi, n, device))
+  root[:, :2] += sample_uniform(*xy_range, (n, 2), device)
+  root[:, :3] += env.scene.env_origins[env_ids]
+  root[:, 3:7] = quat_mul(yaw, root[:, 3:7])
+  root[:, 7:] = 0.0
+
+  assert asset.data.default_joint_pos is not None
+  assert asset.data.soft_joint_pos_limits is not None
+  joint_pos = asset.data.default_joint_pos[env_ids].clone()
+  ids = asset_cfg.joint_ids
+  joint_pos[:, ids] += sample_uniform(*joint_range, joint_pos[:, ids].shape, device)
+  limits = asset.data.soft_joint_pos_limits[env_ids]
+  joint_pos = joint_pos.clamp(limits[..., 0], limits[..., 1])
+
+  asset.write_root_link_pose_to_sim(root[:, :7], env_ids=env_ids)
+  asset.write_root_link_velocity_to_sim(root[:, 7:], env_ids=env_ids)
+  asset.write_joint_state_to_sim(
+    joint_pos, torch.zeros_like(joint_pos), env_ids=env_ids
+  )
+
+
 class ResetFromSettledStates(ManagerTermBase):
   """Reset to a robot already lying at rest, from a bank of settled states.
 
@@ -72,6 +107,10 @@ class ResetFromSettledStates(ManagerTermBase):
   pose for ``settle_time_s``, and keeps the states that end at rest face down.
   Each reset then samples a state from that bank, with a fresh random heading
   and position, so episodes start from the robot lying still on the ground.
+
+  A ``standing_fraction`` of resets instead start in the default standing pose,
+  so the policy also learns to hold a stand under action noise and pushes, and
+  the critic learns early how much standing is worth.
 
   Settled states are recorded relative to the env origin. Rotating one about
   the world z-axis gives an equally valid state on flat ground, so the bank only
@@ -88,6 +127,9 @@ class ResetFromSettledStates(ManagerTermBase):
       face_down_min: Minimum cosine between the body x-axis and world down for
           a settled state to be kept.
       xy_range: Random root xy offset from the env origin at reset.
+      standing_fraction: Probability that a reset starts standing instead.
+      standing_joint_range: Joint offset from the default pose for standing
+          starts, for the joints in ``asset_cfg``.
       asset_cfg: The robot, with the joints to randomize.
   """
 
@@ -106,6 +148,8 @@ class ResetFromSettledStates(ManagerTermBase):
     joint_position_range: tuple[float, float],
     face_down_min: float = 0.7,
     xy_range: tuple[float, float] = (-0.5, 0.5),
+    standing_fraction: float = 0.0,
+    standing_joint_range: tuple[float, float] = (-0.05, 0.05),
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
   ) -> None:
     env_ids = resolve_env_ids(env, env_ids)
@@ -126,7 +170,11 @@ class ResetFromSettledStates(ManagerTermBase):
         face_down_min,
         asset_cfg,
       )
-    self._apply(env, env_ids, xy_range, asset_cfg)
+    standing = torch.rand(len(env_ids), device=env.device) < standing_fraction
+    if (~standing).any():
+      self._apply(env, env_ids[~standing], xy_range, asset_cfg)
+    if standing.any():
+      _reset_standing(env, env_ids[standing], xy_range, standing_joint_range, asset_cfg)
 
   def _build_bank(
     self,

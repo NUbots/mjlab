@@ -5,9 +5,13 @@ holding its default standing pose. Robot-specific sensors and names are set per
 robot (see ``config/k1/env_cfgs.py``).
 """
 
+from typing import Any
+
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs import mdp as envs_mdp
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
@@ -20,6 +24,51 @@ from mjlab.tasks.velocity import mdp
 from mjlab.terrains import TerrainEntityCfg
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 from mjlab.viewer import ViewerConfig
+
+STEPS_PER_ITER = 24
+"""Env steps per PPO iteration; must match ``num_steps_per_env`` in the RL config.
+Curriculum stages are written in iterations and converted with this."""
+
+DR_STAGE_ITERATIONS = (0, 1500, 3000)
+"""PPO iterations at which each randomization stage begins."""
+
+_DR_STAGES: tuple[dict[str, Any], ...] = (
+  # Easy: no pushes, near-nominal robot and ground.
+  {
+    "push": {},
+    "ground_friction": (0.8, 1.0),
+    "foot_friction": (0.8, 1.2),
+    "pd_gains": (0.9, 1.1),
+    "motor_strength": (0.95, 1.05),
+  },
+  {
+    "push": {
+      "x": (-0.25, 0.25),
+      "y": (-0.25, 0.25),
+      "roll": (-0.15, 0.15),
+      "pitch": (-0.15, 0.15),
+      "yaw": (-0.15, 0.15),
+    },
+    "ground_friction": (0.5, 1.1),
+    "foot_friction": (0.6, 1.3),
+    "pd_gains": (0.8, 1.2),
+    "motor_strength": (0.85, 1.05),
+  },
+  # Full: weaker motors (worn, hot or low battery) more than stronger ones.
+  {
+    "push": {
+      "x": (-0.5, 0.5),
+      "y": (-0.5, 0.5),
+      "roll": (-0.3, 0.3),
+      "pitch": (-0.3, 0.3),
+      "yaw": (-0.3, 0.3),
+    },
+    "ground_friction": (0.3, 1.2),
+    "foot_friction": (0.4, 1.5),
+    "pd_gains": (0.75, 1.25),
+    "motor_strength": (0.7, 1.05),
+  },
+)
 
 
 def make_get_up_front_env_cfg(
@@ -111,47 +160,43 @@ def make_get_up_front_env_cfg(
         "height_range": spawn_height_range,
         "tilt_range": (-0.3, 0.3),
         "joint_position_range": (-0.5, 0.5),
+        "standing_fraction": 0.2,
         "asset_cfg": SceneEntityCfg("robot"),
       },
     ),
     # Shove the robot now and then, while getting up and once standing.
+    # Strength follows the curriculum (none at first).
     "push_robot": EventTermCfg(
       func=mdp.push_by_setting_velocity,
       mode="interval",
       interval_range_s=(2.0, 5.0),
-      params={
-        "velocity_range": {
-          "x": (-0.5, 0.5),
-          "y": (-0.5, 0.5),
-          "roll": (-0.3, 0.3),
-          "pitch": (-0.3, 0.3),
-          "yaw": (-0.3, 0.3),
-        },
-      },
+      params={"velocity_range": _DR_STAGES[0]["push"]},
     ),
     ##
-    # Domain randomization (per env, fixed for the run).
+    # Domain randomization. Terms with mode="reset" are re-sampled every
+    # episode and widen over training (see the curriculum below); the rest
+    # are fixed per env for the run.
     ##
     # Contacts between the ground and non-foot geoms take the larger friction
     # of the two, so the ground's value sets body-ground friction.
     "ground_friction": EventTermCfg(
-      mode="startup",
+      mode="reset",
       func=mdp.dr.geom_friction,
       params={
         "asset_cfg": SceneEntityCfg("terrain", geom_names=(".*",)),
         "operation": "abs",
-        "ranges": (0.3, 1.2),
+        "ranges": _DR_STAGES[0]["ground_friction"],
       },
     ),
     # Feet have contact priority, so their own friction sets foot-ground
     # friction. Independent per foot.
     "foot_friction": EventTermCfg(
-      mode="startup",
+      mode="reset",
       func=mdp.dr.geom_friction,
       params={
         "asset_cfg": SceneEntityCfg("robot", geom_names=()),  # Set per robot.
         "operation": "abs",
-        "ranges": (0.4, 1.5),
+        "ranges": _DR_STAGES[0]["foot_friction"],
         "shared_random": False,
       },
     ),
@@ -176,23 +221,22 @@ def make_get_up_front_env_cfg(
       },
     ),
     "pd_gains": EventTermCfg(
-      mode="startup",
+      mode="reset",
       func=mdp.dr.pd_gains,
       params={
         "asset_cfg": SceneEntityCfg("robot", actuator_names=".*"),
         "operation": "scale",
-        "kp_range": (0.75, 1.25),
-        "kd_range": (0.75, 1.25),
+        "kp_range": _DR_STAGES[0]["pd_gains"],
+        "kd_range": _DR_STAGES[0]["pd_gains"],
       },
     ),
-    # Weaker motors (worn, hot or low battery) more than stronger ones.
     "motor_strength": EventTermCfg(
-      mode="startup",
+      mode="reset",
       func=mdp.dr.effort_limits,
       params={
         "asset_cfg": SceneEntityCfg("robot", actuator_names=".*"),
         "operation": "scale",
-        "effort_limit_range": (0.7, 1.05),
+        "effort_limit_range": _DR_STAGES[0]["motor_strength"],
       },
     ),
     "joint_friction": EventTermCfg(
@@ -281,6 +325,13 @@ def make_get_up_front_env_cfg(
       weight=-0.1,
       params={"sensor_name": "illegal_ground_contact"},
     ),
+    # Kneeling upright is a stable place to stop short of standing; make it
+    # cost. Knees may still push off while the trunk is pitched forward.
+    "upright_knee_contact": RewardTermCfg(
+      func=get_up_mdp.ground_contact_while_upright,
+      weight=-0.3,
+      params={"sensor_name": "knee_ground_contact"},
+    ),
     # Regularization.
     "self_collisions": RewardTermCfg(
       func=mdp.self_collision_cost,
@@ -291,6 +342,36 @@ def make_get_up_front_env_cfg(
     "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.05),
     "joint_vel_l2": RewardTermCfg(func=mdp.joint_vel_l2, weight=-1.0e-3),
     "joint_torques_l2": RewardTermCfg(func=mdp.joint_torques_l2, weight=-1.0e-5),
+  }
+
+  ##
+  # Curriculum
+  ##
+
+  # Learn to get up on an easy robot first, then widen the randomization.
+  curriculum: dict[str, CurriculumTermCfg] = {
+    f"dr_{event_name}": CurriculumTermCfg(
+      func=envs_mdp.event_curriculum,
+      params={
+        "event_name": event_name,
+        "stages": [
+          {
+            "step": iteration * STEPS_PER_ITER,
+            "params": {
+              param: _DR_STAGES[i][key] for param, key in params_to_keys.items()
+            },
+          }
+          for i, iteration in enumerate(DR_STAGE_ITERATIONS)
+        ],
+      },
+    )
+    for event_name, params_to_keys in {
+      "push_robot": {"velocity_range": "push"},
+      "ground_friction": {"ranges": "ground_friction"},
+      "foot_friction": {"ranges": "foot_friction"},
+      "pd_gains": {"kp_range": "pd_gains", "kd_range": "pd_gains"},
+      "motor_strength": {"effort_limit_range": "motor_strength"},
+    }.items()
   }
 
   ##
@@ -317,7 +398,7 @@ def make_get_up_front_env_cfg(
     events=events,
     rewards=rewards,
     terminations=terminations,
-    curriculum={},
+    curriculum=curriculum,
     metrics={},
     viewer=ViewerConfig(
       origin_type=ViewerConfig.OriginType.ASSET_BODY,

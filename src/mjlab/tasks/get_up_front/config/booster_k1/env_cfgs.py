@@ -69,6 +69,18 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       num_slots=1,
     ),
     ContactSensorCfg(
+      name="knee_ground_contact",
+      primary=ContactMatch(
+        mode="geom",
+        pattern=r".*_(knee|shin)_collision",
+        entity="robot",
+      ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found",),
+      reduce="none",
+      num_slots=1,
+    ),
+    ContactSensorCfg(
       name="illegal_ground_contact",
       primary=ContactMatch(
         mode="geom",
@@ -113,6 +125,9 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     cfg.observations["actor"].enable_corruption = False
     # Play runs few envs; a small bank keeps startup quick.
     cfg.events["reset_settled"].params["bank_size"] = 8
+    # Always show the get-up.
+    cfg.events["reset_settled"].params["standing_fraction"] = 0.0
     cfg.events.pop("push_robot", None)
+    cfg.curriculum.pop("dr_push_robot", None)
 
   return cfg

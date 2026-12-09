@@ -56,6 +56,10 @@ Built-in curriculum functions
      - Adjusts a termination term's params according to training step
        thresholds. Useful for gradually tightening termination
        conditions (e.g. energy limits) as training progresses.
+   * - ``event_curriculum``
+     - Adjusts an event term's params according to training step
+       thresholds. Useful for widening domain randomization or pushes
+       once the policy has learned the basic task.
 
 
 Reward curriculum
@@ -152,6 +156,37 @@ Start with a permissive energy threshold and reduce it over training:
 
 The ``time_out`` field on ``TerminationTermCfg`` can also be toggled
 via stages if needed, though this is uncommon in practice.
+
+
+Event curriculum
+----------------
+
+``event_curriculum`` schedules changes to an event term's parameters.
+Event functions read their parameters on every call, so this widens
+domain randomization or disturbances as training goes on. Startup
+events have already run by the time the curriculum first updates, so
+the event should use ``mode="reset"`` (re-sampled every episode) or
+``mode="interval"``.
+
+**Introducing pushes late**
+
+.. code-block:: python
+
+    from mjlab.managers.curriculum_manager import CurriculumTermCfg
+
+    curriculum = {
+        "push_strength": CurriculumTermCfg(
+            func=mdp.event_curriculum,
+            params={
+                "event_name": "push_robot",
+                "stages": [
+                    {"step": 0, "params": {"velocity_range": {}}},
+                    {"step": 48000, "params": {"velocity_range": {
+                        "x": (-0.5, 0.5), "y": (-0.5, 0.5)}}},
+                ],
+            },
+        ),
+    }
 
 
 Terrain curriculum
