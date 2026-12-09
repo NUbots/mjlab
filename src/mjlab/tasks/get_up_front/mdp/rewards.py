@@ -26,7 +26,7 @@ __all__ = [
   "standing_still",
   "feet_slip",
   "illegal_ground_contact",
-  "ground_contact_while_upright",
+  "ground_contact_after_grace",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -157,20 +157,21 @@ def illegal_ground_contact(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Te
   return count
 
 
-def ground_contact_while_upright(
+def ground_contact_after_grace(
   env: ManagerBasedRlEnv,
   sensor_name: str,
-  up_range: tuple[float, float] = (0.7, 0.9),
-  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  grace_s: tuple[float, float] = (3.0, 4.0),
 ) -> torch.Tensor:
-  """Number of sensed geoms touching the ground, once the trunk is upright.
+  """Number of sensed geoms touching the ground, once the grace time is over.
 
-  Scaled by a 0..1 ramp on uprightness, so knees may push off the ground while
-  the trunk is still pitched forward getting up, but kneeling upright costs.
+  Scaled by a 0..1 ramp on time since the episode started, from ``grace_s[0]``
+  to ``grace_s[1]`` seconds, so knees and hands may push off the ground while
+  getting up, but resting on them (kneeling, on all fours) costs. Gating on
+  time rather than posture leaves no posture to hide in just short of a gate.
   """
   sensor: ContactSensor = env.scene[sensor_name]
   assert sensor.data.found is not None
   count = (sensor.data.found > 0).float().sum(dim=-1)
-  gate = _ramp(_up(env.scene[asset_cfg.name]), *up_range)
-  env.extras["log"]["Metrics/upright_knee_contacts_mean"] = (count * gate).mean()
+  gate = _ramp(env.episode_length_buf.float() * env.step_dt, *grace_s)
+  env.extras["log"]["Metrics/resting_ground_contacts_mean"] = (count * gate).mean()
   return count * gate

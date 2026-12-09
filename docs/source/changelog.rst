@@ -12,8 +12,8 @@ Added
   down and is rewarded for root height (squared progress, so half-height poses
   such as kneeling pay little) and uprightness, then, once near standing
   height, for holding the default pose and keeping still. Ground contact on
-  anything but the feet, shins, knees and hands is penalized, as is kneeling
-  once the trunk is upright, and feet sliding on the ground. As in the K1
+  anything but the feet, shins, knees and hands is penalized, as is resting on
+  knees or hands after the first 3 s, and feet sliding on the ground. As in the K1
   velocity task, the policy commands and observes only the 20 leg and arm
   joints. Episodes start from the robot lying still: on the first reset the
   env simulates thousands of 2 s face-down falls holding random joint poses,
@@ -22,7 +22,10 @@ Added
   ground and foot friction, link mass and inertia, trunk COM, PD gains, motor
   strength, joint friction, damping and armature, and encoder bias, and pushes
   the robot every 2-5 s; pushes, friction, PD gains and motor strength start
-  near nominal and widen in stages at iterations 1500 and 3000.
+  near nominal and widen in stages at iterations 1500 and 3000. While learning,
+  an upward pull on the trunk (120 N, about 60% of body weight) helps the
+  policy find its way from hands and knees to standing; it drops by a tenth
+  each time 80% of a batch of episodes end standing, down to zero.
 - Added ``event_curriculum``, which updates an event term's params at training
   step thresholds, like ``reward_curriculum`` does for rewards. Use it to widen
   domain randomization or pushes as training goes on.

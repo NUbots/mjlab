@@ -23,7 +23,7 @@ if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
   from mjlab.managers.event_manager import EventTermCfg
 
-__all__ = ["reset_root_face_down", "ResetFromSettledStates"]
+__all__ = ["reset_root_face_down", "ResetFromSettledStates", "apply_assist_force"]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
@@ -281,3 +281,28 @@ class ResetFromSettledStates(ManagerTermBase):
     asset.write_joint_state_to_sim(
       self._bank["joint_pos"][idx], self._bank["joint_vel"][idx], env_ids=env_ids
     )
+
+
+def apply_assist_force(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  force: float,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> None:
+  """Pull one body straight up with ``force`` newtons, in every env.
+
+  Use with ``mode="step"``: ``xfrc_applied`` is cleared on reset, so the force
+  is written every env step. Meant to be faded to zero by
+  :class:`assist_force_curriculum` as the policy learns to get up unaided.
+  ``asset_cfg.body_names`` must select exactly one body.
+  """
+  del env_ids  # Applied to every env.
+  asset: Entity = env.scene[asset_cfg.name]
+  body_ids = asset_cfg.body_ids
+  forces = torch.zeros(env.num_envs, 1, 3, device=env.device)
+  forces[..., 2] = force
+  asset.write_external_wrench_to_sim(
+    forces,
+    torch.zeros_like(forces),
+    body_ids=body_ids if isinstance(body_ids, list) else None,
+  )

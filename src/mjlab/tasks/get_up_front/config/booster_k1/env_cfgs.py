@@ -32,6 +32,9 @@ K1_LYING_HEIGHT = 0.08
 # Root height at the start of each fall that builds the settled-state bank:
 # clear of the ground even with the random tilt and joint pose.
 K1_SPAWN_HEIGHT_RANGE = (0.28, 0.32)
+# Initial upward pull on the trunk while learning: about 60% of the robot's
+# 19.8 kg weight, enough to help it up but not to lift it.
+K1_ASSIST_FORCE = 120.0
 
 
 def _policy_cfg() -> SceneEntityCfg:
@@ -44,6 +47,7 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     lying_height=K1_LYING_HEIGHT,
     standing_height=K1_STANDING_HEIGHT,
     spawn_height_range=K1_SPAWN_HEIGHT_RANGE,
+    assist_force=K1_ASSIST_FORCE,
   )
 
   cfg.scene.entities = {"robot": get_k1_robot_cfg()}
@@ -69,10 +73,10 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       num_slots=1,
     ),
     ContactSensorCfg(
-      name="knee_ground_contact",
+      name="resting_ground_contact",
       primary=ContactMatch(
         mode="geom",
-        pattern=r".*_(knee|shin)_collision",
+        pattern=r".*_(knee|shin|hand|hand_end)_collision",
         entity="robot",
       ),
       secondary=ContactMatch(mode="body", pattern="terrain"),
@@ -112,6 +116,7 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     f"{side}_foot_collision" for side in ("left", "right")
   )
   cfg.events["base_com"].params["asset_cfg"].body_names = ("Trunk",)
+  cfg.events["assist_force"].params["asset_cfg"].body_names = ("Trunk",)
   cfg.rewards["feet_slip"].params["asset_cfg"].site_names = (
     "left_foot",
     "right_foot",
@@ -129,5 +134,8 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     cfg.events["reset_settled"].params["standing_fraction"] = 0.0
     cfg.events.pop("push_robot", None)
     cfg.curriculum.pop("dr_push_robot", None)
+    # Play shows the policy unaided.
+    cfg.events.pop("assist_force", None)
+    cfg.curriculum.pop("assist_force", None)
 
   return cfg

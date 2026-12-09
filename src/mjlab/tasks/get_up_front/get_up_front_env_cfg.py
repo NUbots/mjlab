@@ -75,6 +75,7 @@ def make_get_up_front_env_cfg(
   lying_height: float,
   standing_height: float,
   spawn_height_range: tuple[float, float],
+  assist_force: float,
 ) -> ManagerBasedRlEnvCfg:
   """Create the base get-up-from-front configuration.
 
@@ -83,6 +84,8 @@ def make_get_up_front_env_cfg(
       standing_height: Root height in the default (standing) keyframe.
       spawn_height_range: Root height at the start of each simulated fall that
           builds the settled-state bank, clear of the ground.
+      assist_force: Initial upward pull on the trunk, in newtons. It drops by a
+          tenth each time 80% of a batch of ``num_envs`` episodes end standing.
   """
 
   ##
@@ -162,6 +165,16 @@ def make_get_up_front_env_cfg(
         "joint_position_range": (-0.5, 0.5),
         "standing_fraction": 0.2,
         "asset_cfg": SceneEntityCfg("robot"),
+      },
+    ),
+    # Pull the trunk up to help the policy find its way to standing; faded out
+    # by the curriculum as it succeeds.
+    "assist_force": EventTermCfg(
+      func=get_up_mdp.apply_assist_force,
+      mode="step",
+      params={
+        "force": assist_force,
+        "asset_cfg": SceneEntityCfg("robot", body_names=()),  # Set per robot.
       },
     ),
     # Shove the robot now and then, while getting up and once standing.
@@ -325,12 +338,12 @@ def make_get_up_front_env_cfg(
       weight=-0.1,
       params={"sensor_name": "illegal_ground_contact"},
     ),
-    # Kneeling upright is a stable place to stop short of standing; make it
-    # cost. Knees may still push off while the trunk is pitched forward.
-    "upright_knee_contact": RewardTermCfg(
-      func=get_up_mdp.ground_contact_while_upright,
+    # Kneeling and all fours are stable places to stop short of standing; make
+    # them cost. Knees and hands may still push off during the first seconds.
+    "resting_ground_contact": RewardTermCfg(
+      func=get_up_mdp.ground_contact_after_grace,
       weight=-0.3,
-      params={"sensor_name": "knee_ground_contact"},
+      params={"sensor_name": "resting_ground_contact", "grace_s": (3.0, 4.0)},
     ),
     # Regularization.
     "self_collisions": RewardTermCfg(
@@ -373,6 +386,15 @@ def make_get_up_front_env_cfg(
       "motor_strength": {"effort_limit_range": "motor_strength"},
     }.items()
   }
+  curriculum["assist_force"] = CurriculumTermCfg(
+    func=get_up_mdp.assist_force_curriculum,
+    params={
+      "event_name": "assist_force",
+      "success_height": 0.9 * standing_height,
+      "success_rate": 0.8,
+      "force_step": 0.1 * assist_force,
+    },
+  )
 
   ##
   # Terminations
