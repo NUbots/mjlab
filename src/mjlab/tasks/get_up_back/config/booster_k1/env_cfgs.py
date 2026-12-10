@@ -68,6 +68,16 @@ def booster_k1_get_up_back_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         entity="robot",
       ),
       secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found", "force"),
+      reduce="netforce",
+      num_slots=1,
+      # One entry per physics substep, for foot_impact.
+      history_length=cfg.decimation,
+    ),
+    ContactSensorCfg(
+      name="ground_contact",
+      primary=ContactMatch(mode="subtree", pattern="Trunk", entity="robot"),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
       fields=("found",),
       reduce="netforce",
       num_slots=1,

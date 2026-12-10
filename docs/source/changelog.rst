@@ -10,7 +10,10 @@ Added
 
 - Added the ``Mjlab-Get-Up-Back-Booster-K1`` task, a copy of
   ``Mjlab-Get-Up-Front-Booster-K1`` that starts lying face up instead of face
-  down. Rewards, curriculum and training settings are unchanged.
+  down. It adds two joint-protection penalties: peak foot-ground force above
+  1.5 body weights per foot (taken over every physics substep), and any time
+  with no part of the robot on the ground, so the policy does not throw itself
+  up and land hard on one leg.
 - Added the ``Mjlab-Get-Up-Front-Booster-K1`` task. The K1 starts lying face
   down and is rewarded for root height (squared progress, so half-height poses
   such as kneeling pay little) and uprightness, then, once near standing

@@ -345,6 +345,19 @@ def make_get_up_back_env_cfg(
       weight=-0.3,
       params={"sensor_name": "resting_ground_contact", "grace_s": (3.0, 4.0)},
     ),
+    # Joint protection (tuned on a policy that peaked at ~7 BW on one foot and
+    # flew every episode). Throwing the robot up and catching it on one leg is a
+    # quick way up in sim and a quick way to break a knee on hardware.
+    "foot_impact": RewardTermCfg(
+      func=get_up_mdp.foot_impact,
+      weight=-1.0,
+      params={"sensor_name": "feet_ground_contact", "threshold": 1.5},
+    ),
+    "airborne": RewardTermCfg(
+      func=get_up_mdp.airborne,
+      weight=-2.0,
+      params={"sensor_name": "ground_contact"},
+    ),
     # Regularization.
     "self_collisions": RewardTermCfg(
       func=mdp.self_collision_cost,
