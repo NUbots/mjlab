@@ -8,6 +8,9 @@ Upcoming version (not yet released)
 Added
 ^^^^^
 
+- Added the ``Mjlab-Get-Up-Back-Booster-K1`` task, a copy of
+  ``Mjlab-Get-Up-Front-Booster-K1`` that starts lying face up instead of face
+  down. Rewards, curriculum and training settings are unchanged.
 - Added the ``Mjlab-Get-Up-Front-Booster-K1`` task. The K1 starts lying face
   down and is rewarded for root height (squared progress, so half-height poses
   such as kneeling pay little) and uprightness, then, once near standing

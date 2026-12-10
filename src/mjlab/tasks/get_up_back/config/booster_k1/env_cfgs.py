@@ -1,0 +1,141 @@
+"""Booster K1 get-up-from-back environment configuration.
+
+As in the K1 velocity task, the head is left to the vision system: the policy
+commands and observes only the 20 leg and arm joints, and the head actuators
+hold the default pose.
+"""
+
+from mjlab.asset_zoo.robots import K1_ACTION_SCALE, get_k1_robot_cfg
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.sensor import ContactMatch, ContactSensorCfg
+from mjlab.tasks.get_up_back.get_up_back_env_cfg import make_get_up_back_env_cfg
+from mjlab.tasks.velocity.config.booster_k1.env_cfgs import K1_POLICY_JOINT_REGEX
+
+_HEAD_ACTUATORS = ("AAHead_yaw", "Head_pitch")
+
+# Collision geoms allowed to touch the ground while getting up; every other
+# collision geom is penalized on ground contact.
+_GROUND_OK_GEOMS = (
+  r".*_foot_collision",
+  r".*_shin_collision",
+  r".*_knee_collision",
+  r".*_hand_collision",
+  r".*_hand_end_collision",
+)
+
+# Root (Trunk) height in the HOME keyframe.
+K1_STANDING_HEIGHT = 0.518
+# Root height once the robot has settled face up.
+K1_LYING_HEIGHT = 0.08
+# Root height at the start of each fall that builds the settled-state bank:
+# clear of the ground even with the random tilt and joint pose.
+K1_SPAWN_HEIGHT_RANGE = (0.28, 0.32)
+# Initial upward pull on the trunk while learning: about 60% of the robot's
+# 19.8 kg weight, enough to help it up but not to lift it.
+K1_ASSIST_FORCE = 120.0
+
+
+def _policy_cfg() -> SceneEntityCfg:
+  return SceneEntityCfg("robot", joint_names=(K1_POLICY_JOINT_REGEX,))
+
+
+def booster_k1_get_up_back_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Create the Booster K1 get-up-from-back configuration."""
+  cfg = make_get_up_back_env_cfg(
+    lying_height=K1_LYING_HEIGHT,
+    standing_height=K1_STANDING_HEIGHT,
+    spawn_height_range=K1_SPAWN_HEIGHT_RANGE,
+    assist_force=K1_ASSIST_FORCE,
+  )
+
+  cfg.scene.entities = {"robot": get_k1_robot_cfg()}
+  cfg.scene.sensors = (
+    ContactSensorCfg(
+      name="self_collision",
+      primary=ContactMatch(mode="subtree", pattern="Trunk", entity="robot"),
+      secondary=ContactMatch(mode="subtree", pattern="Trunk", entity="robot"),
+      fields=("found",),
+      reduce="none",
+      num_slots=1,
+    ),
+    ContactSensorCfg(
+      name="feet_ground_contact",
+      primary=ContactMatch(
+        mode="subtree",
+        pattern=r"^(left_foot_link|right_foot_link)$",
+        entity="robot",
+      ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found",),
+      reduce="netforce",
+      num_slots=1,
+    ),
+    ContactSensorCfg(
+      name="resting_ground_contact",
+      primary=ContactMatch(
+        mode="geom",
+        pattern=r".*_(knee|shin|hand|hand_end)_collision",
+        entity="robot",
+      ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found",),
+      reduce="none",
+      num_slots=1,
+    ),
+    ContactSensorCfg(
+      name="illegal_ground_contact",
+      primary=ContactMatch(
+        mode="geom",
+        pattern=r".*_collision",
+        entity="robot",
+        exclude=_GROUND_OK_GEOMS,
+      ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found",),
+      reduce="none",
+      num_slots=1,
+    ),
+  )
+
+  # Policy drives legs + arms only.
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  joint_pos_action.actuator_names = (K1_POLICY_JOINT_REGEX,)
+  joint_pos_action.scale = {
+    name: scale
+    for name, scale in K1_ACTION_SCALE.items()
+    if name not in _HEAD_ACTUATORS
+  }
+  for group in ("actor", "critic"):
+    for term_name in ("joint_pos", "joint_vel"):
+      cfg.observations[group].terms[term_name].params["asset_cfg"] = _policy_cfg()
+  cfg.events["reset_settled"].params["asset_cfg"] = _policy_cfg()
+  cfg.events["foot_friction"].params["asset_cfg"].geom_names = tuple(
+    f"{side}_foot_collision" for side in ("left", "right")
+  )
+  cfg.events["base_com"].params["asset_cfg"].body_names = ("Trunk",)
+  cfg.events["assist_force"].params["asset_cfg"].body_names = ("Trunk",)
+  cfg.rewards["feet_slip"].params["asset_cfg"].site_names = (
+    "left_foot",
+    "right_foot",
+  )
+  cfg.rewards["standing_posture"].params["asset_cfg"] = _policy_cfg()
+  cfg.rewards["dof_pos_limits"].params["asset_cfg"] = _policy_cfg()
+
+  cfg.viewer.body_name = "Trunk"
+
+  if play:
+    cfg.observations["actor"].enable_corruption = False
+    # Play runs few envs; a small bank keeps startup quick.
+    cfg.events["reset_settled"].params["bank_size"] = 8
+    # Always show the get-up.
+    cfg.events["reset_settled"].params["standing_fraction"] = 0.0
+    cfg.events.pop("push_robot", None)
+    cfg.curriculum.pop("dr_push_robot", None)
+    # Play shows the policy unaided.
+    cfg.events.pop("assist_force", None)
+    cfg.curriculum.pop("assist_force", None)
+
+  return cfg
