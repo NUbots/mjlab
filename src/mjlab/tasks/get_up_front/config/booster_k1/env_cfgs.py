@@ -5,7 +5,11 @@ commands and observes only the 20 leg and arm joints, and the head actuators
 hold the default pose.
 """
 
+from dataclasses import replace
+
+from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.asset_zoo.robots import K1_ACTION_SCALE, get_k1_robot_cfg
+from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -36,6 +40,31 @@ K1_SPAWN_HEIGHT_RANGE = (0.28, 0.32)
 # 19.8 kg weight, enough to help it up but not to lift it.
 K1_ASSIST_FORCE = 120.0
 
+# Booster's published K1 spec gives 60 N*m as the peak joint torque. The model's
+# effort limits (112 N*m knee, 76 hip roll, 68 hip pitch) come from Booster's
+# URDF and are far above it, so policies trained on them lean on torque the
+# real motors cannot give without damage. Cap every joint at the published peak.
+K1_PEAK_TORQUE = 60.0
+# Booster publishes no continuous rating. Half the peak is a typical
+# continuous/peak ratio for these quasi-direct-drive motors; torque above it is
+# penalized (see the knee_torque and leg_torque rewards).
+K1_CONTINUOUS_TORQUE = 30.0
+_KNEE_ACTUATORS = (".*_Knee_Pitch",)
+_LOADED_LEG_ACTUATORS = (".*_Hip_Pitch", ".*_Hip_Roll")
+
+
+def _robot_cfg() -> EntityCfg:
+  """The K1 with every effort limit capped at the published peak torque."""
+  robot = get_k1_robot_cfg()
+  assert robot.articulation is not None
+  actuators = []
+  for a in robot.articulation.actuators:
+    assert isinstance(a, BuiltinPositionActuatorCfg)
+    assert a.effort_limit is not None
+    actuators.append(replace(a, effort_limit=min(a.effort_limit, K1_PEAK_TORQUE)))
+  robot.articulation = replace(robot.articulation, actuators=tuple(actuators))
+  return robot
+
 
 def _policy_cfg() -> SceneEntityCfg:
   return SceneEntityCfg("robot", joint_names=(K1_POLICY_JOINT_REGEX,))
@@ -50,7 +79,7 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     assist_force=K1_ASSIST_FORCE,
   )
 
-  cfg.scene.entities = {"robot": get_k1_robot_cfg()}
+  cfg.scene.entities = {"robot": _robot_cfg()}
   cfg.scene.sensors = (
     ContactSensorCfg(
       name="self_collision",
@@ -67,6 +96,30 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         pattern=r"^(left_foot_link|right_foot_link)$",
         entity="robot",
       ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found", "force"),
+      reduce="netforce",
+      num_slots=1,
+      # One entry per physics substep, for foot_impact.
+      history_length=cfg.decimation,
+    ),
+    ContactSensorCfg(
+      name="knee_ground_contact",
+      primary=ContactMatch(
+        mode="geom",
+        pattern=r".*_(knee|shin)_collision",
+        entity="robot",
+      ),
+      secondary=ContactMatch(mode="body", pattern="terrain"),
+      fields=("found", "force"),
+      reduce="netforce",
+      num_slots=1,
+      # One entry per physics substep, for knee_impact.
+      history_length=cfg.decimation,
+    ),
+    ContactSensorCfg(
+      name="ground_contact",
+      primary=ContactMatch(mode="subtree", pattern="Trunk", entity="robot"),
       secondary=ContactMatch(mode="body", pattern="terrain"),
       fields=("found",),
       reduce="netforce",
@@ -123,6 +176,14 @@ def booster_k1_get_up_front_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   )
   cfg.rewards["standing_posture"].params["asset_cfg"] = _policy_cfg()
   cfg.rewards["dof_pos_limits"].params["asset_cfg"] = _policy_cfg()
+  for term_name, actuators in (
+    ("knee_torque", _KNEE_ACTUATORS),
+    ("leg_torque", _LOADED_LEG_ACTUATORS),
+  ):
+    cfg.rewards[term_name].params["threshold"] = K1_CONTINUOUS_TORQUE
+    cfg.rewards[term_name].params["asset_cfg"] = SceneEntityCfg(
+      "robot", actuator_names=list(actuators)
+    )
 
   cfg.viewer.body_name = "Trunk"
 

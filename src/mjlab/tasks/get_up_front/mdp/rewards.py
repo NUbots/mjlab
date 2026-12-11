@@ -16,6 +16,7 @@ from mjlab.sensor import ContactSensor
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
+  from mjlab.managers.reward_manager import RewardTermCfg
 
 __all__ = [
   "root_height",
@@ -27,6 +28,9 @@ __all__ = [
   "feet_slip",
   "illegal_ground_contact",
   "ground_contact_after_grace",
+  "torque_over_threshold",
+  "contact_impact",
+  "airborne",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -175,3 +179,79 @@ def ground_contact_after_grace(
   gate = _ramp(env.episode_length_buf.float() * env.step_dt, *grace_s)
   env.extras["log"]["Metrics/resting_ground_contacts_mean"] = (count * gate).mean()
   return count * gate
+
+
+def torque_over_threshold(
+  env: ManagerBasedRlEnv,
+  threshold: float,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Squared actuator torque above ``threshold``, as a fraction of it, summed.
+
+  Free below ``threshold`` (meant to sit near the motor's continuous rating),
+  so normal effort is not taxed, while running near the peak limit is. A joint
+  at twice the threshold costs 1.
+
+  Params:
+      threshold: Torque [N*m] that costs nothing.
+      asset_cfg: The robot, with ``actuator_names`` selecting the joints.
+  """
+  asset: Entity = env.scene[asset_cfg.name]
+  torque = asset.data.actuator_force[:, asset_cfg.actuator_ids].abs()
+  excess = ((torque - threshold) / threshold).clamp(min=0.0)
+  return torch.sum(torch.square(excess), dim=1)
+
+
+class contact_impact:
+  """Peak contact force above ``threshold``, in body weights, summed over primaries.
+
+  Hard landings and slamming knees into the ground load the leg joints far
+  beyond what getting up needs. The peak is taken over every physics substep of
+  the env step (the sensor's ``force_history``, with ``history_length`` set to
+  the decimation), so short impacts between control steps are not missed. The
+  cost is linear in the excess, so a hard hit costs a lot without one swamping
+  all other terms.
+
+  Params:
+      sensor_name: Contact sensor with one net force per primary
+          (``reduce="netforce"``, ``"force"`` in fields, ``history_length > 0``).
+      threshold: Force per primary, in body weights, that costs nothing.
+      asset_cfg: The robot, whose nominal mass sets the body weight.
+  """
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    asset_cfg: SceneEntityCfg = cfg.params.get("asset_cfg", _DEFAULT_ASSET_CFG)
+    asset: Entity = env.scene[asset_cfg.name]
+    model = env.sim.mj_model
+    body_ids = asset.indexing.body_ids.cpu().numpy()
+    mass = float(model.body_mass[body_ids].sum())
+    self._body_weight = mass * abs(float(model.opt.gravity[2]))
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    sensor_name: str,
+    threshold: float,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  ) -> torch.Tensor:
+    del asset_cfg  # Used at init.
+    sensor: ContactSensor = env.scene[sensor_name]
+    history = sensor.data.force_history
+    assert history is not None, f"Sensor '{sensor_name}' needs history_length > 0."
+    peak = history.norm(dim=-1).amax(dim=-1) / self._body_weight  # [B, primaries]
+    env.extras["log"][f"Metrics/{sensor_name}_peak_bw_mean"] = peak.amax(dim=-1).mean()
+    return (peak - threshold).clamp(min=0.0).sum(dim=-1)
+
+
+def airborne(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
+  """1 when no part of the robot touches the ground, else 0.
+
+  The sensor's primary is the whole robot (one net contact), with the terrain as
+  secondary. Getting up never needs a flight phase, and landing from one is what
+  loads the joints hardest.
+  """
+  sensor: ContactSensor = env.scene[sensor_name]
+  assert sensor.data.found is not None
+  flying = (sensor.data.found == 0).all(dim=-1).float()
+  env.extras["log"]["Metrics/airborne_fraction"] = flying.mean()
+  return flying

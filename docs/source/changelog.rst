@@ -83,6 +83,14 @@ Added
 Changed
 ^^^^^^^
 
+- ``Mjlab-Get-Up-Front-Booster-K1`` now protects the leg joints. Every K1
+  effort limit is capped at 60 N*m, Booster's published peak joint torque (the
+  model's limits, from Booster's URDF, put the knee at 112 N*m). Torque above
+  30 N*m, an estimated continuous rating, is penalized on the knees and more
+  lightly on hip pitch and roll. Peak foot-ground force above 1.5 body weights,
+  knee or shin ground force above 0.75 body weights (both taken over every
+  physics substep), and any time airborne are penalized, so the policy does
+  not slam its knees down or jump up.
 - ``play --video True`` now renders offscreen and exits after
   ``--video-length`` steps instead of also opening an interactive viewer, so
   videos can be made on machines too slow to view the rollout live. Added

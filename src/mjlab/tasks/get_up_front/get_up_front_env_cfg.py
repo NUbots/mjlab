@@ -345,6 +345,41 @@ def make_get_up_front_env_cfg(
       weight=-0.3,
       params={"sensor_name": "resting_ground_contact", "grace_s": (3.0, 4.0)},
     ),
+    # Joint protection. Torque above a near-continuous rating costs, heaviest on
+    # the knees, which take the load of pushing up off the ground. Thresholds and
+    # joints are set per robot.
+    "knee_torque": RewardTermCfg(
+      func=get_up_mdp.torque_over_threshold,
+      weight=-1.0,
+      params={
+        "threshold": 30.0,
+        "asset_cfg": SceneEntityCfg("robot"),  # Set per robot.
+      },
+    ),
+    "leg_torque": RewardTermCfg(
+      func=get_up_mdp.torque_over_threshold,
+      weight=-0.5,
+      params={
+        "threshold": 30.0,
+        "asset_cfg": SceneEntityCfg("robot"),  # Set per robot.
+      },
+    ),
+    # Hard hits: feet landing, knees and shins dropped onto the ground.
+    "foot_impact": RewardTermCfg(
+      func=get_up_mdp.contact_impact,
+      weight=-1.0,
+      params={"sensor_name": "feet_ground_contact", "threshold": 1.5},
+    ),
+    "knee_impact": RewardTermCfg(
+      func=get_up_mdp.contact_impact,
+      weight=-2.0,
+      params={"sensor_name": "knee_ground_contact", "threshold": 0.75},
+    ),
+    "airborne": RewardTermCfg(
+      func=get_up_mdp.airborne,
+      weight=-2.0,
+      params={"sensor_name": "ground_contact"},
+    ),
     # Regularization.
     "self_collisions": RewardTermCfg(
       func=mdp.self_collision_cost,
