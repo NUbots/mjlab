@@ -8,6 +8,12 @@ Upcoming version (not yet released)
 Added
 ^^^^^
 
+- Added the ``Mjlab-Get-Up-Any-Booster-K1`` task, a copy of
+  ``Mjlab-Get-Up-Front-Booster-K1`` (torque cap and joint protection included)
+  whose start-state bank is built from 3 s falls from any orientation (roll
+  and pitch each uniform over a configurable range, full circle by default),
+  keeping those that end lying with the root below 0.2 m. It also penalizes
+  joint speed above 80% of each motor's rated velocity limit.
 - Added the ``Mjlab-Get-Up-Back-Booster-K1`` task, a copy of
   ``Mjlab-Get-Up-Front-Booster-K1`` that starts lying face up instead of face
   down. It adds two joint-protection penalties: peak foot-ground force above
