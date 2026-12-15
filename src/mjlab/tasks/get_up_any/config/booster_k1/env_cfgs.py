@@ -225,5 +225,6 @@ def booster_k1_get_up_any_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     # Play shows the policy unaided.
     cfg.events.pop("assist_force", None)
     cfg.curriculum.pop("assist_force", None)
+    cfg.curriculum.pop("trunk_speed", None)
 
   return cfg

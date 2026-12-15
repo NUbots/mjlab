@@ -15,6 +15,7 @@ from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -33,6 +34,10 @@ Curriculum stages are written in iterations and converted with this."""
 
 DR_STAGE_ITERATIONS = (0, 1500, 3000)
 """PPO iterations at which each randomization stage begins."""
+
+TRUNK_SPEED_RAMP_ITERATIONS = 1000
+"""PPO iterations over which the trunk speed penalty ramps in, once the assist
+force is gone."""
 
 _DR_STAGES: tuple[dict[str, Any], ...] = (
   # Easy: no pushes, near-nominal robot and ground.
@@ -328,8 +333,17 @@ def make_get_up_any_env_cfg(
     ),
     "standing_still": RewardTermCfg(
       func=get_up_mdp.standing_still,
-      weight=-0.1,
+      weight=-0.5,
       params={"height_range": gate_height},
+    ),
+    # Get up at a controlled pace. Standing pays about 2.5/s more than lying, so
+    # rushing pays unless it costs more than the time it saves: at this weight
+    # the best pace is about 20% over the limit, at -1 it would be almost twice it.
+    # Ramped in by the curriculum once the assist force is gone.
+    "trunk_speed": RewardTermCfg(
+      func=get_up_mdp.trunk_speed_over_limit,
+      weight=-5.0,
+      params={"vertical_limit": 0.3, "angular_limit": 2.0},
     ),
     # Feet must not skate across the ground (see feet_slip).
     "feet_slip": RewardTermCfg(
@@ -349,11 +363,11 @@ def make_get_up_any_env_cfg(
       params={"sensor_name": "illegal_ground_contact"},
     ),
     # Kneeling and all fours are stable places to stop short of standing; make
-    # them cost. Knees and hands may still push off during the first seconds.
+    # them cost. The grace time leaves room for a slow get-up off knees and hands.
     "resting_ground_contact": RewardTermCfg(
       func=get_up_mdp.ground_contact_after_grace,
       weight=-0.3,
-      params={"sensor_name": "resting_ground_contact", "grace_s": (3.0, 4.0)},
+      params={"sensor_name": "resting_ground_contact", "grace_s": (6.0, 8.0)},
     ),
     # Joint protection. Torque above a near-continuous rating costs, heaviest on
     # the knees, which take the load of pushing up off the ground. Thresholds and
@@ -447,6 +461,29 @@ def make_get_up_any_env_cfg(
     },
   )
 
+  curriculum["trunk_speed"] = CurriculumTermCfg(
+    func=get_up_mdp.reward_ramp_after_assist,
+    params={
+      "reward_name": "trunk_speed",
+      "event_name": "assist_force",
+      "ramp_steps": TRUNK_SPEED_RAMP_ITERATIONS * STEPS_PER_ITER,
+    },
+  )
+
+  ##
+  # Metrics
+  ##
+
+  metrics = {
+    "standing": MetricsTermCfg(
+      func=get_up_mdp.get_up_quality,
+      params={
+        "standing_height": 0.9 * standing_height,
+        "fallen_height": 0.6 * standing_height,
+      },
+    ),
+  }
+
   ##
   # Terminations
   ##
@@ -472,7 +509,7 @@ def make_get_up_any_env_cfg(
     rewards=rewards,
     terminations=terminations,
     curriculum=curriculum,
-    metrics={},
+    metrics=metrics,
     viewer=ViewerConfig(
       origin_type=ViewerConfig.OriginType.ASSET_BODY,
       entity_name="robot",
@@ -488,5 +525,5 @@ def make_get_up_any_env_cfg(
       mujoco=MujocoCfg(timestep=0.005, iterations=10, ls_iterations=20),
     ),
     decimation=4,
-    episode_length_s=10.0,
+    episode_length_s=15.0,
   )

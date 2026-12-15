@@ -26,6 +26,7 @@ __all__ = [
   "standing_gate",
   "standing_posture",
   "standing_still",
+  "trunk_speed_over_limit",
   "feet_slip",
   "illegal_ground_contact",
   "ground_contact_after_grace",
@@ -126,6 +127,31 @@ def standing_still(
     torch.square(asset.data.root_link_ang_vel_b), dim=1
   )
   return standing_gate(env, height_range, asset_cfg=asset_cfg) * speed
+
+
+def trunk_speed_over_limit(
+  env: ManagerBasedRlEnv,
+  vertical_limit: float,
+  angular_limit: float,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Squared trunk speed above each limit, as a fraction of it, summed.
+
+  Covers vertical speed (up or down) and total angular speed, in every posture.
+  Free below the limits, and twice a limit costs 1. Horizontal speed is left out:
+  pushes set it directly, which the policy cannot help.
+
+  Params:
+      vertical_limit: Vertical root speed [m/s] that costs nothing.
+      angular_limit: Root angular speed [rad/s] that costs nothing.
+      asset_cfg: The robot.
+  """
+  asset: Entity = env.scene[asset_cfg.name]
+  vertical = asset.data.root_link_lin_vel_w[:, 2].abs() / vertical_limit
+  angular = asset.data.root_link_ang_vel_w.norm(dim=-1) / angular_limit
+  return (vertical - 1.0).clamp(min=0.0).square() + (angular - 1.0).clamp(
+    min=0.0
+  ).square()
 
 
 def feet_slip(

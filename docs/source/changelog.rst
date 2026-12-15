@@ -14,6 +14,13 @@ Added
   and pitch each uniform over a configurable range, full circle by default),
   keeping those that end lying with the root below 0.2 m. It also penalizes
   joint speed above 80% of each motor's rated velocity limit.
+  To get up at a controlled pace rather than as fast as possible, it penalizes
+  trunk speed above 0.3 m/s vertical and 2 rad/s angular, ramped in over 1000
+  iterations once the assist force is gone. Compared with the front task, it
+  allows hands and knees on the ground for 6 s instead of 3 s, runs 15 s
+  episodes instead of 10 s, and penalizes trunk motion while standing five times
+  as much. It logs time to stand, peak trunk speeds, and how often the robot
+  falls within 3 s of standing.
 - Added the ``Mjlab-Get-Up-Back-Booster-K1`` task, a copy of
   ``Mjlab-Get-Up-Front-Booster-K1`` that starts lying face up instead of face
   down. It adds two joint-protection penalties: peak foot-ground force above

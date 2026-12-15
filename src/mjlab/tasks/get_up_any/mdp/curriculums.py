@@ -13,7 +13,7 @@ if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
   from mjlab.managers.curriculum_manager import CurriculumTermCfg
 
-__all__ = ["assist_force_curriculum"]
+__all__ = ["assist_force_curriculum", "reward_ramp_after_assist"]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
@@ -71,3 +71,38 @@ class assist_force_curriculum:
       "force": torch.tensor(self._event_cfg.params["force"]),
       "success_rate": torch.tensor(self._last_rate),
     }
+
+
+class reward_ramp_after_assist:
+  """Ramp a reward in from zero once the assisting force has faded out.
+
+  Holds the weight of ``reward_name`` at zero while the event ``event_name``
+  still applies a force, then raises it linearly to its configured value over
+  ``ramp_steps`` env steps. A penalty on moving fast would otherwise teach the
+  policy to stay down before it has learned to get up.
+
+  List it after :class:`assist_force_curriculum`. Logs the current weight.
+  """
+
+  def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv):
+    self._event_cfg = env.event_manager.get_term_cfg(cfg.params["event_name"])
+    self._reward_cfg = env.reward_manager.get_term_cfg(cfg.params["reward_name"])
+    self._final_weight = self._reward_cfg.weight
+    self._reward_cfg.weight = 0.0
+    self._start_step: int | None = None
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    reward_name: str,
+    event_name: str,
+    ramp_steps: int,
+  ) -> torch.Tensor:
+    del env_ids, reward_name, event_name
+    if self._start_step is None and self._event_cfg.params["force"] <= 0.0:
+      self._start_step = env.common_step_counter
+    if self._start_step is not None:
+      progress = (env.common_step_counter - self._start_step) / ramp_steps
+      self._reward_cfg.weight = self._final_weight * min(progress, 1.0)
+    return torch.tensor(self._reward_cfg.weight)

@@ -1,0 +1,126 @@
+"""Tests for the get-up-from-any-pose pace terms and task configuration."""
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+import torch
+from conftest import get_test_device
+
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
+from mjlab.tasks.get_up_any import mdp
+from mjlab.tasks.get_up_any.config.booster_k1.env_cfgs import (
+  booster_k1_get_up_any_env_cfg,
+)
+
+
+def _fake_env(num_envs: int, step_dt: float = 1.0):
+  data = SimpleNamespace(
+    root_link_pos_w=torch.zeros(num_envs, 3),
+    projected_gravity_b=torch.zeros(num_envs, 3),
+    root_link_lin_vel_w=torch.zeros(num_envs, 3),
+    root_link_ang_vel_w=torch.zeros(num_envs, 3),
+  )
+
+  class _Scene(dict):
+    env_origins = torch.zeros(num_envs, 3)
+
+  env = Mock()
+  env.num_envs = num_envs
+  env.device = "cpu"
+  env.step_dt = step_dt
+  env.scene = _Scene(robot=SimpleNamespace(data=data))
+  env.extras = {"log": {}}
+  return env, data
+
+
+def test_trunk_speed_is_free_below_limits_and_ignores_horizontal():
+  env, data = _fake_env(4)
+  data.root_link_lin_vel_w[0] = torch.tensor([2.0, 2.0, 0.3])
+  data.root_link_lin_vel_w[1, 2] = -0.6  # Twice the limit, downward.
+  data.root_link_ang_vel_w[2, 1] = 4.0  # Twice the limit.
+  data.root_link_lin_vel_w[3, 2] = 0.9  # Three times the limit.
+  cost = mdp.trunk_speed_over_limit(env, vertical_limit=0.3, angular_limit=2.0)
+  torch.testing.assert_close(cost, torch.tensor([0.0, 1.0, 1.0, 4.0]))
+
+
+def test_reward_ramp_waits_for_assist_force():
+  event = SimpleNamespace(params={"force": 12.0})
+  reward = SimpleNamespace(weight=-5.0)
+  env = Mock()
+  env.event_manager.get_term_cfg.return_value = event
+  env.reward_manager.get_term_cfg.return_value = reward
+  params = {"reward_name": "r", "event_name": "e", "ramp_steps": 100}
+  term = mdp.reward_ramp_after_assist(
+    CurriculumTermCfg(func=mdp.reward_ramp_after_assist, params=params), env
+  )
+
+  weights = []
+  for step, force in ((0, 12.0), (5000, 12.0), (6000, 0.0), (6050, 0.0), (9000, 0.0)):
+    env.common_step_counter = step
+    event.params["force"] = force
+    term(env, torch.tensor([0]), **params)
+    weights.append(reward.weight)
+  assert weights == pytest.approx([0.0, 0.0, 0.0, -2.5, -5.0])
+
+
+def test_get_up_quality_counts_falls_and_skips_standing_starts():
+  env, data = _fake_env(4)
+  params: dict[str, Any] = {"standing_height": 0.45, "fallen_height": 0.3}
+  term = mdp.get_up_quality(MetricsTermCfg(func=mdp.get_up_quality, params=params), env)
+  # Per env: stands and stays up; stands, falls, stands again; never stands;
+  # starts standing, then falls.
+  heights = [
+    [0.1, 0.1, 0.1, 0.5],
+    [0.1, 0.5, 0.1, 0.1],
+    [0.5, 0.1, 0.1, 0.1],
+    [0.5, 0.5, 0.1, 0.1],
+  ]
+  for i, row in enumerate(heights):
+    z = torch.tensor(row)
+    data.root_link_pos_w[:, 2] = z
+    data.projected_gravity_b[:, 2] = -(z > 0.3).float()
+    # Env 0's fastest motion comes after it first stands, so it must not count.
+    data.root_link_lin_vel_w[0, 2] = float(i)
+    term(env, **params)
+
+  term.reset(torch.arange(4))
+  data.root_link_pos_w[:, 2] = 0.1
+  term(env, **params)
+  assert "Metrics/get_up_success" not in env.extras["log"]  # Only 3 of 4 counted.
+  term.reset(torch.arange(4))  # Four more, none of which stood.
+  term(env, **params)
+
+  log = env.extras["log"]
+  assert log["Metrics/get_up_success"].item() == pytest.approx(2 / 7)
+  assert log["Metrics/get_up_time_s"].item() == pytest.approx((3 + 2) / 2)
+  assert log["Metrics/get_up_fall_rate"].item() == pytest.approx(1 / 2)
+  # Env 0 peaked at 2 m/s up to standing, then at 3 m/s in its next episode.
+  assert log["Metrics/get_up_peak_vertical_speed"].item() == pytest.approx(5 / 7)
+
+
+def test_k1_env_holds_back_speed_penalty_and_logs_quality():
+  cfg = booster_k1_get_up_any_env_cfg()
+  cfg.scene.num_envs = 4
+  cfg.events["reset_settled"].params.update(bank_size=4, standing_fraction=0.0)
+  cfg.episode_length_s = 0.1
+  env = ManagerBasedRlEnv(cfg=cfg, device=get_test_device())
+  try:
+    env.reset()
+    action = torch.zeros(4, env.action_manager.total_action_dim, device=env.device)
+    for _ in range(env.max_episode_length + 1):
+      _, reward, *_ = env.step(action)
+      assert torch.isfinite(reward).all()
+    assert env.reward_manager.get_term_cfg("trunk_speed").weight == 0.0
+    assert env.extras["log"]["Metrics/get_up_success"].item() == 0.0
+  finally:
+    env.close()
+
+
+def test_k1_play_keeps_speed_penalty_without_curriculum():
+  cfg = booster_k1_get_up_any_env_cfg(play=True)
+  assert "trunk_speed" not in cfg.curriculum
+  assert cfg.rewards["trunk_speed"].weight < 0.0
