@@ -302,8 +302,11 @@ class ResetFromSettledStates(ManagerTermBase):
 
     asset.write_root_link_pose_to_sim(torch.cat([pos, quat], dim=-1), env_ids=env_ids)
     asset.write_root_link_velocity_to_sim(vel, env_ids=env_ids)
+    # The state may come from an env whose randomized joint limits were wider.
+    limits = env.sim.model.jnt_range[:, asset.indexing.joint_ids][env_ids]
+    joint_pos = self._bank["joint_pos"][idx].clamp(limits[..., 0], limits[..., 1])
     asset.write_joint_state_to_sim(
-      self._bank["joint_pos"][idx], self._bank["joint_vel"][idx], env_ids=env_ids
+      joint_pos, self._bank["joint_vel"][idx], env_ids=env_ids
     )
 
 

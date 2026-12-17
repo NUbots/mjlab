@@ -338,11 +338,11 @@ def make_get_up_any_env_cfg(
     ),
     # Get up at a controlled pace. Standing pays about 2.5/s more than lying, so
     # rushing pays unless it costs more than the time it saves: at this weight
-    # the best pace is about 20% over the limit, at -1 it would be almost twice it.
+    # the best pace is about 50% over the limit (20% at -5, almost twice it at -1).
     # Ramped in by the curriculum once the assist force is gone.
     "trunk_speed": RewardTermCfg(
       func=get_up_mdp.trunk_speed_over_limit,
-      weight=-5.0,
+      weight=-2.0,
       params={"vertical_limit": 0.3, "angular_limit": 2.0},
     ),
     # Feet must not skate across the ground (see feet_slip).

@@ -13,7 +13,10 @@ Added
   whose start-state bank is built from 3 s falls from any orientation (roll
   and pitch each uniform over a configurable range, full circle by default),
   keeping those that end lying with the root below 0.2 m. It also penalizes
-  joint speed above 80% of each motor's rated velocity limit.
+  joint speed above 80% of each motor's rated velocity limit. It randomizes
+  hand size, hand length and elbow yaw travel, on which K1 models disagree, and
+  gives 40% of envs exactly the arms of Booster's own model, so the policy does
+  not depend on one hand shape to push itself up.
   To get up at a controlled pace rather than as fast as possible, it penalizes
   trunk speed above 0.3 m/s vertical and 2 rad/s angular, ramped in over 1000
   iterations once the assist force is gone. Compared with the front task, it

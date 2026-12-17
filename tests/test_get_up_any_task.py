@@ -120,6 +120,50 @@ def test_k1_env_holds_back_speed_penalty_and_logs_quality():
     env.close()
 
 
+def test_k1_arm_randomization_covers_both_models():
+  cfg = booster_k1_get_up_any_env_cfg()
+  cfg.scene.num_envs = 32
+  cfg.events["reset_settled"].params.update(
+    bank_size=32, settle_time_s=0.5, lying_max_height=1.0, standing_fraction=0.0
+  )
+  env = ManagerBasedRlEnv(cfg=cfg, device=get_test_device())
+  try:
+    env.reset()
+    robot = env.scene["robot"]
+    limits = env.sim.model.jnt_range[:, robot.indexing.joint_ids]
+    for name, axis, sign in (("Left_Elbow_Yaw", 1, 1), ("Right_Elbow_Yaw", 0, -1)):
+      inner = sign * limits[:, robot.joint_names.index(name), axis]
+      assert ((inner >= 0.0) & (inner <= 0.78)).all()
+      assert inner.std() > 0.0
+      # The other end is untouched.
+      outer = sign * limits[:, robot.joint_names.index(name), 1 - axis]
+      torch.testing.assert_close(outer, torch.full_like(outer, -2.25))
+
+    model = env.sim.mj_model
+    for side, sign in (("left", 1), ("right", -1)):
+      hand = model.geom(f"robot/{side}_hand_collision").id
+      radius, half_length = env.sim.model.geom_size[:, hand, :2].unbind(-1)
+      assert 0.021 <= radius.min() < radius.max() <= 0.031
+      assert 0.04 <= half_length.min() < half_length.max() <= 0.0701
+      tip = model.geom(f"robot/{side}_hand_end_collision").id
+      shift = sign * env.sim.model.geom_pos[:, tip, 1]
+      assert -0.055 <= shift.min() < shift.max() <= 0.0
+
+    # A share of envs have Booster's arms on every count at once.
+    left = env.sim.model.geom_size[:, model.geom("robot/left_hand_collision").id]
+    booster = limits[:, robot.joint_names.index("Left_Elbow_Yaw"), 1] == 0.0
+    assert 0 < booster.sum() < env.num_envs
+    assert (left[booster, 1] >= left[:, 1].max() - 1e-6).all()
+
+    # Pretend every banked fall ended with the arms outside the narrow limits.
+    reset_term = env.event_manager.get_term_cfg("reset_settled").func
+    reset_term._bank["joint_pos"][:] = 5.0
+    env.reset()
+    assert (robot.data.joint_pos <= limits[..., 1] + 1e-5).all()
+  finally:
+    env.close()
+
+
 def test_k1_play_keeps_speed_penalty_without_curriculum():
   cfg = booster_k1_get_up_any_env_cfg(play=True)
   assert "trunk_speed" not in cfg.curriculum
