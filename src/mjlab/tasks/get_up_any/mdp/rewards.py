@@ -13,6 +13,7 @@ import torch
 from mjlab.entity import Entity
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
+from mjlab.utils.lab_api.math import wrap_to_pi
 from mjlab.utils.lab_api.string import resolve_matching_names_values
 
 if TYPE_CHECKING:
@@ -34,6 +35,9 @@ __all__ = [
   "contact_impact",
   "airborne",
   "joint_vel_over_limit",
+  "tilt_free_heading",
+  "fall_heading",
+  "fall_heading_error",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -323,3 +327,97 @@ class joint_vel_over_limit:
     env.extras["log"]["Metrics/joint_vel_max_ratio_mean"] = ratio.amax(dim=-1).mean()
     excess = ((ratio - soft_ratio) / (1.0 - soft_ratio)).clamp(min=0.0)
     return torch.sum(torch.square(excess), dim=1)
+
+
+def tilt_free_heading(quat: torch.Tensor) -> torch.Tensor:
+  """Heading [rad] of an orientation with its tilt undone. Shape [B].
+
+  Splits ``quat`` (w, x, y, z) into a yaw about world z followed by the smallest
+  rotation that tips body z to where it points (swing-twist), and returns the
+  yaw. Falling tips the robot about a horizontal axis, so this is the heading
+  it had standing before the fall: face down with the head to +x and face up
+  with the feet to +x both give 0. It is also the heading it faces once up from
+  that pose, without turning: rolling over from face down to face up turns it
+  by pi. Unlike the yaw of body x, it is well defined lying down, and only
+  breaks down standing on its head.
+  """
+  return 2.0 * torch.atan2(quat[..., 3], quat[..., 0])
+
+
+def _root_quat_from_qpos(asset: Entity, env_ids: torch.Tensor | slice) -> torch.Tensor:
+  """Root quaternion read from qpos, valid right after a reset writes it."""
+  return asset.data.data.qpos[:, asset.indexing.free_joint_q_adr[3:7]][env_ids]
+
+
+class fall_heading:
+  """Gated reward for standing up facing the heading the robot fell with.
+
+  The heading of the start pose (see :func:`tilt_free_heading`) is recorded at
+  each reset, so a localization estimate carried through the fall still holds
+  once the robot is up. The reward is scaled by :func:`standing_gate`, so it is
+  zero until the robot is upright at standing height: any get-up is free,
+  including rolling over, which leaves the robot facing the wrong way, and the
+  robot can then turn on the spot to face its fall heading.
+
+  The reward mixes two shapes of the heading error ``err``: a coarse
+  ``(1 + cos(err)) / 2``, whose slope reaches all the way to 180 degrees off so
+  a robot facing backwards still learns which way to turn, and a fine
+  ``exp(-(err / std)^2)``, which pays for lining up closely.
+
+  Params:
+      std: Heading error [rad] at which the fine part falls to ``1/e``.
+      coarse_weight: Share of the coarse part, 0..1.
+      height_range: Height ramp of the standing gate.
+      asset_cfg: The robot.
+  """
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    asset_cfg: SceneEntityCfg = cfg.params.get("asset_cfg", _DEFAULT_ASSET_CFG)
+    self._asset: Entity = env.scene[asset_cfg.name]
+    self.reference = torch.zeros(env.num_envs, device=env.device)
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    if env_ids is None:
+      env_ids = slice(None)
+    # Reset events have written qpos, but xquat is stale until the next forward.
+    quat = _root_quat_from_qpos(self._asset, env_ids)
+    self.reference[env_ids] = tilt_free_heading(quat)
+
+  def error(self) -> torch.Tensor:
+    """Wrapped heading error from the reference [rad]. Shape [B]."""
+    heading = tilt_free_heading(self._asset.data.root_link_quat_w)
+    return wrap_to_pi(heading - self.reference)
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    std: float,
+    height_range: tuple[float, float],
+    coarse_weight: float = 0.5,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  ) -> torch.Tensor:
+    err = self.error()
+    gate = standing_gate(env, height_range, asset_cfg=asset_cfg)
+    env.extras["log"]["Metrics/fall_heading_error_standing"] = torch.sum(
+      err.abs() * gate
+    ) / gate.sum().clamp(min=1e-6)
+    coarse = 0.5 * (1.0 + torch.cos(err))
+    fine = torch.exp(-torch.square(err / std))
+    return gate * (coarse_weight * coarse + (1.0 - coarse_weight) * fine)
+
+
+def fall_heading_error(
+  env: ManagerBasedRlEnv, reward_name: str = "fall_heading"
+) -> torch.Tensor:
+  """Observation: sin and cos of the heading error of :class:`fall_heading`.
+
+  Reads the reference the reward term recorded at reset. Shape [B, 2].
+  """
+  # The observation manager is built, and probes each term for its shape,
+  # before the reward manager exists.
+  if not hasattr(env, "reward_manager"):
+    return torch.zeros(env.num_envs, 2, device=env.device)
+  term = env.reward_manager.get_term_cfg(reward_name).func
+  assert isinstance(term, fall_heading)
+  err = term.error()
+  return torch.stack([torch.sin(err), torch.cos(err)], dim=-1)

@@ -15,6 +15,7 @@ from mjlab.tasks.get_up_any import mdp
 from mjlab.tasks.get_up_any.config.booster_k1.env_cfgs import (
   booster_k1_get_up_any_env_cfg,
 )
+from mjlab.utils.lab_api.math import quat_from_euler_xyz, quat_mul
 
 
 def _fake_env(num_envs: int, step_dt: float = 1.0):
@@ -116,6 +117,54 @@ def test_k1_env_holds_back_speed_penalty_and_logs_quality():
       assert torch.isfinite(reward).all()
     assert env.reward_manager.get_term_cfg("trunk_speed").weight == 0.0
     assert env.extras["log"]["Metrics/get_up_success"].item() == 0.0
+  finally:
+    env.close()
+
+
+def test_tilt_free_heading_is_the_heading_before_the_fall():
+  half_pi = torch.pi / 2
+  yaw = torch.tensor([0.0, 1.0, -2.5, 3.0])
+  zeros = torch.zeros(4)
+  heading = quat_from_euler_xyz(zeros, zeros, yaw)
+  for roll, pitch in ((0.0, 0.0), (0.0, half_pi), (0.0, -half_pi), (half_pi, 0.0)):
+    # Tip over about a world-horizontal axis, from upright at ``yaw``.
+    tilt = quat_from_euler_xyz(torch.full((4,), roll), torch.full((4,), pitch), zeros)
+    got = mdp.tilt_free_heading(quat_mul(tilt, heading))
+    torch.testing.assert_close(torch.sin(got), torch.sin(yaw))
+    torch.testing.assert_close(torch.cos(got), torch.cos(yaw))
+  # Rolling over from face down to face up flips it.
+  face_down = quat_from_euler_xyz(zeros[:1], torch.tensor([half_pi]), zeros[:1])
+  roll_over = quat_from_euler_xyz(zeros[:1], zeros[:1], torch.tensor([torch.pi]))
+  flipped = mdp.tilt_free_heading(quat_mul(face_down, roll_over))
+  assert torch.cos(flipped).item() == pytest.approx(-1.0, abs=1e-5)
+
+
+def test_k1_fall_heading_is_recorded_at_reset():
+  cfg = booster_k1_get_up_any_env_cfg()
+  cfg.scene.num_envs = 8
+  cfg.events["reset_settled"].params.update(bank_size=8, standing_fraction=1.0)
+  env = ManagerBasedRlEnv(cfg=cfg, device=get_test_device())
+  try:
+    obs, _ = env.reset()
+    term = env.reward_manager.get_term_cfg("fall_heading").func
+    # Right after reset the robot faces exactly its recorded heading.
+    torch.testing.assert_close(term.error(), torch.zeros(8, device=env.device))
+    assert term.reference.std() > 0.0
+    err = mdp.fall_heading_error(env)
+    torch.testing.assert_close(err[:, 1], torch.ones(8, device=env.device))
+    for group in ("actor", "critic"):
+      assert "fall_heading_error" in env.observation_manager.active_terms[group]
+
+    # Standing starts facing backwards still earn something, and more for
+    # having turned part of the way back.
+    standing = env.scene["robot"].data.root_link_pos_w[:, 2] > 0.4
+    assert standing.any()
+    params = env.reward_manager.get_term_cfg("fall_heading").params
+    term.reference[:] = term.reference + torch.pi
+    backwards = term(env, **params)[standing]
+    term.reference[:] = term.reference - 0.5
+    turned = term(env, **params)[standing]
+    assert (backwards >= 0.0).all() and (turned > backwards).all()
   finally:
     env.close()
 

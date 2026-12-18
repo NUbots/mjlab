@@ -24,6 +24,10 @@ Added
   episodes instead of 10 s, and penalizes trunk motion while standing five times
   as much. It logs time to stand, peak trunk speeds, and how often the robot
   falls within 3 s of standing.
+  For localization, it rewards facing the heading the robot fell with (the
+  start pose's heading with its tilt undone, recorded at reset), only once
+  upright, so it may roll over to get up and then turn on the spot. Actor and
+  critic both observe the heading error.
 - Added the ``Mjlab-Get-Up-Back-Booster-K1`` task, a copy of
   ``Mjlab-Get-Up-Front-Booster-K1`` that starts lying face up instead of face
   down. It adds two joint-protection penalties: peak foot-ground force above

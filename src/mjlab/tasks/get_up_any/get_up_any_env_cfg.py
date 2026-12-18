@@ -122,6 +122,13 @@ def make_get_up_any_env_cfg(
       noise=Unoise(n_min=-1.5, n_max=1.5),
     ),
     "actions": ObservationTermCfg(func=mdp.last_action),
+    # Heading error from the fall heading (sin, cos), so the policy knows which
+    # way to turn once up. On the robot: latch the IMU yaw's tilt-free heading
+    # when a fall is detected and compare against it.
+    "fall_heading_error": ObservationTermCfg(
+      func=get_up_mdp.fall_heading_error,
+      noise=Unoise(n_min=-0.05, n_max=0.05),
+    ),
   }
 
   critic_terms = {
@@ -134,6 +141,7 @@ def make_get_up_any_env_cfg(
       params={"sensor_name": "robot/imu_lin_vel"},
     ),
     "root_height": ObservationTermCfg(func=get_up_mdp.root_height),
+    "fall_heading_error": ObservationTermCfg(func=get_up_mdp.fall_heading_error),
   }
 
   observations = {
@@ -330,6 +338,13 @@ def make_get_up_any_env_cfg(
       func=get_up_mdp.standing_posture,
       weight=1.0,
       params={"std": 0.3, "height_range": gate_height},
+    ),
+    # Face the way it fell once up, so localization survives the fall. Zero until
+    # upright, so it may roll over to get up and then turn on the spot.
+    "fall_heading": RewardTermCfg(
+      func=get_up_mdp.fall_heading,
+      weight=1.0,
+      params={"std": 0.4, "height_range": gate_height},
     ),
     "standing_still": RewardTermCfg(
       func=get_up_mdp.standing_still,
